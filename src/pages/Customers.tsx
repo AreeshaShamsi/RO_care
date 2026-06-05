@@ -53,6 +53,43 @@ const customerTableHeaders = [
   'Actions',
 ]
 
+const customerExportHeaders = [
+  'Customer ID',
+  'Name',
+  'Phone',
+  'Area',
+  'RO Unit',
+  'Last Service',
+  'Next Service',
+  'Technician',
+  'AMC / Warranty',
+  'Due Amount',
+  'Status',
+]
+
+function escapeCsvValue(value: string | number) {
+  const text = String(value)
+
+  if (/[",\n\r]/.test(text)) {
+    return `"${text.replaceAll('"', '""')}"`
+  }
+
+  return text
+}
+
+function downloadCsv(filename: string, rows: string[][]) {
+  const csvContent = rows.map((row) => row.map(escapeCsvValue).join(',')).join('\n')
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+
+  link.href = url
+  link.download = filename
+  link.click()
+
+  URL.revokeObjectURL(url)
+}
+
 export function Customers() {
   const navigate = useNavigate()
   const [customers, setCustomers] = useState<Customer[]>([])
@@ -159,6 +196,30 @@ export function Customers() {
   const serviceDue = customers.filter((customer) => customer.status === 'Service Due').length
   const amcExpiring = customers.filter((customer) => customer.status === 'AMC Expiring').length
 
+  const handleExportCustomers = () => {
+    if (filteredCustomers.length === 0) {
+      toast.info('No customers to export')
+      return
+    }
+
+    const exportRows = filteredCustomers.map((customer) => [
+      customer.id,
+      customer.name,
+      customer.phone,
+      customer.area,
+      customer.roUnit,
+      customer.lastService,
+      customer.nextService,
+      customer.technician,
+      customer.amcStatus,
+      customer.dueAmount.toString(),
+      customer.status,
+    ])
+
+    downloadCsv('customers.csv', [customerExportHeaders, ...exportRows])
+    toast.success('Customers exported successfully')
+  }
+
   return (
     <div className="space-y-5">
       <section className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -168,7 +229,7 @@ export function Customers() {
           </h1>
         </div>
         <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
-          <Button type="button" variant="outline" className="w-full sm:w-auto">
+          <Button type="button" variant="outline" className="w-full sm:w-auto" onClick={handleExportCustomers}>
             <Download size={16} strokeWidth={1.75} />
             Export
           </Button>
