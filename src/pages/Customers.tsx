@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react'
+import { type FormEvent, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { toast } from 'sonner'
 
 import {
   CalendarClock,
@@ -9,10 +10,12 @@ import {
   History,
   IndianRupee,
   MapPin,
+  Pencil,
   Phone,
   Plus,
   Search,
   ShieldCheck,
+  Trash2,
   UserCheck,
   Users,
   Wrench,
@@ -21,8 +24,15 @@ import {
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Popup } from '@/components/ui/popup'
-import { customers, type Customer, type CustomerStatus } from '@/data/customers'
+import type { Customer, CustomerStatus } from '@/data/customers'
 import { cn } from '@/lib/utils'
+import {
+  createCustomer,
+  deleteCustomer,
+  getCustomers,
+  updateCustomer,
+  type CustomerData,
+} from '@/services/customerService'
 
 const statusOptions: Array<CustomerStatus | 'All'> = [
   'All',
@@ -45,9 +55,89 @@ const customerTableHeaders = [
 
 export function Customers() {
   const navigate = useNavigate()
+  const [customers, setCustomers] = useState<Customer[]>([])
+  const [isLoading, setIsLoading] = useState(true)
+  const [isSaving, setIsSaving] = useState(false)
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState<CustomerStatus | 'All'>('All')
   const [isAddCustomerOpen, setIsAddCustomerOpen] = useState(false)
+  const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null)
+
+  useEffect(() => {
+    let isMounted = true
+
+    void getCustomers()
+      .then((loadedCustomers) => {
+        if (isMounted) {
+          setCustomers(loadedCustomers)
+        }
+      })
+      .catch((error: unknown) => {
+        toast.error('Could not load customers')
+        console.error(error)
+      })
+      .finally(() => {
+        if (isMounted) {
+          setIsLoading(false)
+        }
+      })
+
+    return () => {
+      isMounted = false
+    }
+  }, [])
+
+  const selectedCustomer = editingCustomer
+  const isCustomerFormOpen = isAddCustomerOpen || selectedCustomer !== null
+
+  const closeCustomerForm = () => {
+    setIsAddCustomerOpen(false)
+    setEditingCustomer(null)
+  }
+
+  const handleSaveCustomer = async (customerData: CustomerData) => {
+    try {
+      setIsSaving(true)
+
+      if (selectedCustomer) {
+        await updateCustomer(selectedCustomer.id, customerData)
+        setCustomers((currentCustomers) =>
+          currentCustomers.map((customer) =>
+            customer.id === selectedCustomer.id ? { ...customer, ...customerData } : customer,
+          ),
+        )
+        toast.success('Customer updated successfully')
+      } else {
+        const customerId = await createCustomer(customerData)
+        setCustomers((currentCustomers) => [...currentCustomers, { id: customerId, ...customerData }])
+        toast.success('Customer created successfully')
+      }
+
+      closeCustomerForm()
+    } catch (error) {
+      toast.error(selectedCustomer ? 'Could not update customer' : 'Could not create customer')
+      console.error(error)
+    } finally {
+      setIsSaving(false)
+    }
+  }
+
+  const handleDeleteCustomer = async (customer: Customer) => {
+    const confirmed = window.confirm(`Delete ${customer.name}? This cannot be undone.`)
+
+    if (!confirmed) {
+      return
+    }
+
+    try {
+      await deleteCustomer(customer.id)
+      setCustomers((currentCustomers) => currentCustomers.filter((item) => item.id !== customer.id))
+      toast.success('Customer deleted successfully')
+    } catch (error) {
+      toast.error('Could not delete customer')
+      console.error(error)
+    }
+  }
 
   const filteredCustomers = useMemo(() => {
     const query = search.trim().toLowerCase()
@@ -63,7 +153,7 @@ export function Customers() {
 
       return matchesStatus && matchesSearch
     })
-  }, [search, status])
+  }, [customers, search, status])
 
   const totalDue = customers.reduce((sum, customer) => sum + customer.dueAmount, 0)
   const serviceDue = customers.filter((customer) => customer.status === 'Service Due').length
@@ -132,15 +222,23 @@ export function Customers() {
           </div>
         </CardHeader>
         <CardContent>
-          {filteredCustomers.length > 0 ? (
+          {isLoading ? (
+            <div className="grid min-h-[220px] place-items-center rounded-md border bg-muted/35 px-4 text-center">
+              <p className="font-semibold text-foreground">Loading customers...</p>
+            </div>
+          ) : filteredCustomers.length > 0 ? (
             <>
               <CustomersTable
                 customers={filteredCustomers}
                 onViewTimeline={(customerId) => navigate(`/customers/${customerId}/timeline`)}
+                onEditCustomer={setEditingCustomer}
+                onDeleteCustomer={(customer) => void handleDeleteCustomer(customer)}
               />
               <CustomersCards
                 customers={filteredCustomers}
                 onViewTimeline={(customerId) => navigate(`/customers/${customerId}/timeline`)}
+                onEditCustomer={setEditingCustomer}
+                onDeleteCustomer={(customer) => void handleDeleteCustomer(customer)}
               />
             </>
           ) : (
@@ -156,22 +254,26 @@ export function Customers() {
         </CardContent>
       </Card>
       <Popup
-        open={isAddCustomerOpen}
-        title="Add Customer"
+        open={isCustomerFormOpen}
+        title={selectedCustomer ? 'Edit Customer' : 'Add Customer'}
         description="Enter basic customer, RO, service, and AMC details."
-        onClose={() => setIsAddCustomerOpen(false)}
+        onClose={closeCustomerForm}
         footer={
           <>
-            <Button type="button" variant="outline" onClick={() => setIsAddCustomerOpen(false)}>
+            <Button type="button" variant="outline" onClick={closeCustomerForm} disabled={isSaving}>
               Cancel
             </Button>
-            <Button type="button" onClick={() => setIsAddCustomerOpen(false)}>
-              Save Customer
+            <Button type="submit" form="customer-form" disabled={isSaving}>
+              {isSaving ? 'Saving...' : 'Save Customer'}
             </Button>
           </>
         }
       >
-        <AddCustomerForm />
+        <CustomerForm
+          key={selectedCustomer?.id ?? 'new-customer'}
+          customer={selectedCustomer}
+          onSubmit={(data) => void handleSaveCustomer(data)}
+        />
       </Popup>
     </div>
   )
@@ -211,9 +313,16 @@ function SummaryCard({ title, value, icon: Icon, tone = 'default' }: SummaryCard
 type CustomerListProps = {
   customers: Customer[]
   onViewTimeline: (customerId: string) => void
+  onEditCustomer: (customer: Customer) => void
+  onDeleteCustomer: (customer: Customer) => void
 }
 
-function CustomersTable({ customers: tableCustomers, onViewTimeline }: CustomerListProps) {
+function CustomersTable({
+  customers: tableCustomers,
+  onViewTimeline,
+  onEditCustomer,
+  onDeleteCustomer,
+}: CustomerListProps) {
   return (
     <div className="hidden overflow-x-auto rounded-md border lg:block">
       <table className="w-full min-w-[1080px] border-collapse text-left text-sm">
@@ -253,15 +362,35 @@ function CustomersTable({ customers: tableCustomers, onViewTimeline }: CustomerL
                 </span>
               </td>
               <td className="border-b px-4 py-4">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => onViewTimeline(customer.id)}
-                >
-                  <History size={15} strokeWidth={1.75} />
-                  View
-                </Button>
+                <div className="flex min-w-[220px] flex-nowrap gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => onViewTimeline(customer.id)}
+                  >
+                    <History size={15} strokeWidth={1.75} />
+                    View
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => onEditCustomer(customer)}
+                  >
+                    <Pencil size={15} strokeWidth={1.75} />
+                    Edit
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => onDeleteCustomer(customer)}
+                  >
+                    <Trash2 size={15} strokeWidth={1.75} />
+                    Delete
+                  </Button>
+                </div>
               </td>
             </tr>
           ))}
@@ -271,7 +400,12 @@ function CustomersTable({ customers: tableCustomers, onViewTimeline }: CustomerL
   )
 }
 
-function CustomersCards({ customers: cardCustomers, onViewTimeline }: CustomerListProps) {
+function CustomersCards({
+  customers: cardCustomers,
+  onViewTimeline,
+  onEditCustomer,
+  onDeleteCustomer,
+}: CustomerListProps) {
   const [expandedCustomerId, setExpandedCustomerId] = useState<string | null>(null)
 
   return (
@@ -357,6 +491,26 @@ function CustomersCards({ customers: cardCustomers, onViewTimeline }: CustomerLi
                     <History size={15} strokeWidth={1.75} />
                     View
                   </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="w-full"
+                    onClick={() => onEditCustomer(customer)}
+                  >
+                    <Pencil size={15} strokeWidth={1.75} />
+                    Edit
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="w-full"
+                    onClick={() => onDeleteCustomer(customer)}
+                  >
+                    <Trash2 size={15} strokeWidth={1.75} />
+                    Delete
+                  </Button>
                   <Button type="button" size="sm" variant="secondary" className="w-full">
                     Call
                   </Button>
@@ -390,50 +544,122 @@ function QuickFact({
   )
 }
 
-function AddCustomerForm() {
+const emptyCustomerData: CustomerData = {
+  name: '',
+  phone: '',
+  area: '',
+  roUnit: '',
+  lastService: '',
+  nextService: '',
+  technician: '',
+  amcStatus: '',
+  dueAmount: 0,
+  status: 'Active',
+}
+
+function getCustomerFormData(customer: Customer | null): CustomerData {
+  if (!customer) {
+    return emptyCustomerData
+  }
+
+  return {
+    name: customer.name,
+    phone: customer.phone,
+    area: customer.area,
+    roUnit: customer.roUnit,
+    lastService: customer.lastService,
+    nextService: customer.nextService,
+    technician: customer.technician,
+    amcStatus: customer.amcStatus,
+    dueAmount: customer.dueAmount,
+    status: customer.status,
+  }
+}
+
+function CustomerForm({
+  customer,
+  onSubmit,
+}: {
+  customer: Customer | null
+  onSubmit: (customerData: CustomerData) => void
+}) {
+  const [formData, setFormData] = useState<CustomerData>(() => getCustomerFormData(customer))
+
+  const updateField = (field: keyof CustomerData, value: string) => {
+    setFormData((currentData) => ({
+      ...currentData,
+      [field]: field === 'dueAmount' ? Number(value) : value,
+    }))
+  }
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    onSubmit(formData)
+  }
+
   return (
-    <div className="space-y-5">
+    <form id="customer-form" className="space-y-5" onSubmit={handleSubmit}>
       <div className="grid gap-4 md:grid-cols-2">
-        <FormField label="Customer Name" />
-        <FormField label="Phone Number" />
-        <FormField label="Area" />
-        <FormField label="Address" />
+        <FormField label="Customer Name" value={formData.name} onChange={(value) => updateField('name', value)} required />
+        <FormField label="Phone Number" value={formData.phone} onChange={(value) => updateField('phone', value)} required />
+        <FormField label="Area" value={formData.area} onChange={(value) => updateField('area', value)} required />
+        <FormField label="Technician" value={formData.technician} onChange={(value) => updateField('technician', value)} required />
       </div>
 
       <div className="grid gap-4 md:grid-cols-2">
-        <FormField label="RO Brand / Model" />
-        <FormField label="Installation Date" type="date" />
-        <FormField label="Next Service Date" type="date" />
+        <FormField label="RO Brand / Model" value={formData.roUnit} onChange={(value) => updateField('roUnit', value)} required />
+        <FormField label="Last Service" value={formData.lastService} onChange={(value) => updateField('lastService', value)} required />
+        <FormField label="Next Service" value={formData.nextService} onChange={(value) => updateField('nextService', value)} required />
         <label className="block">
           <span className="text-sm font-medium text-muted-foreground">Customer Status</span>
-          <select className="mt-2 h-10 w-full rounded-md border bg-card px-3 text-sm text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/15">
-            <option>Active</option>
-            <option>Service Due</option>
-            <option>AMC Expiring</option>
+          <select
+            value={formData.status}
+            onChange={(event) => updateField('status', event.target.value as CustomerStatus)}
+            className="mt-2 h-10 w-full rounded-md border bg-card px-3 text-sm text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/15"
+          >
+            {statusOptions
+              .filter((option) => option !== 'All')
+              .map((option) => (
+                <option key={option} value={option}>
+                  {option}
+                </option>
+              ))}
           </select>
         </label>
       </div>
 
       <div className="grid gap-4 md:grid-cols-2">
-        <FormField label="AMC / Warranty" />
-        <FormField label="Due Amount" type="number" />
+        <FormField label="AMC / Warranty" value={formData.amcStatus} onChange={(value) => updateField('amcStatus', value)} required />
+        <FormField label="Due Amount" type="number" value={formData.dueAmount.toString()} onChange={(value) => updateField('dueAmount', value)} min="0" />
       </div>
-    </div>
+    </form>
   )
 }
 
 function FormField({
   label,
+  value,
+  onChange,
   type = 'text',
+  required = false,
+  min,
 }: {
   label: string
+  value: string
+  onChange: (value: string) => void
   type?: string
+  required?: boolean
+  min?: string
 }) {
   return (
     <label className="block">
       <span className="text-sm font-medium text-muted-foreground">{label}</span>
       <input
         type={type}
+        value={value}
+        min={min}
+        required={required}
+        onChange={(event) => onChange(event.target.value)}
         className="mt-2 h-10 w-full rounded-md border bg-card px-3 text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground focus:border-primary focus:ring-2 focus:ring-primary/15"
       />
     </label>
