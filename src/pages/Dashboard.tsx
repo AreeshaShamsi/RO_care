@@ -1,9 +1,12 @@
 import {
+  IndianRupee,
   PhoneCall,
   RefreshCw,
   Trophy,
+  Wrench,
   type LucideIcon,
 } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
 import {
   CartesianGrid,
   Line,
@@ -35,6 +38,8 @@ const products = [
 ]
 
 export function Dashboard() {
+  const navigate = useNavigate()
+
   return (
     <div className="space-y-6">
       <section className="grid gap-6 xl:grid-cols-[minmax(0,1.45fr)_minmax(260px,0.68fr)_minmax(260px,0.68fr)]">
@@ -43,6 +48,8 @@ export function Dashboard() {
         <RingCard title="Deals" change="-55%" value={76} limit="152/200" variant="primary" />
         <MetricTile label="Order Value" value="₹ 88,568" icon={Trophy} iconColor="text-secondary" />
         <MetricTile label="Calls" value="3,568" icon={PhoneCall} iconColor="text-primary" />
+        <MetricTile label="Service Due" value="Open" icon={Wrench} iconColor="text-primary" onClick={() => navigate('/customers?filter=service-due')} />
+        <MetricTile label="Payment Due" value="Open" icon={IndianRupee} iconColor="text-secondary" onClick={() => navigate('/customers?filter=payment-due')} />
       </section>
 
       <section className="grid gap-6 xl:grid-cols-[minmax(260px,0.55fr)_minmax(260px,0.55fr)_minmax(0,1.6fr)]">
@@ -203,11 +210,15 @@ type MetricTileProps = {
   value: string
   icon: LucideIcon
   iconColor: string
+  onClick?: () => void
 }
 
-function MetricTile({ label, value, icon: Icon, iconColor }: MetricTileProps) {
+function MetricTile({ label, value, icon: Icon, iconColor, onClick }: MetricTileProps) {
   return (
-    <Card className="min-h-[100px]">
+    <Card
+      className={cn('min-h-[100px]', onClick && 'cursor-pointer transition-colors hover:bg-muted/35')}
+      onClick={onClick}
+    >
       <CardContent className="flex h-full items-center justify-between p-5">
         <div>
           <p className="text-sm text-muted-foreground">{label}</p>

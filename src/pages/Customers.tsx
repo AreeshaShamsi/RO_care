@@ -1,30 +1,44 @@
-import { type FormEvent, useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { type FormEvent, type MouseEvent, useEffect, useMemo, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 
 import {
   CalendarClock,
-  ChevronDown,
+  CheckCircle2,
   Download,
-  Droplets,
-  History,
+  SlidersHorizontal,
   IndianRupee,
   MapPin,
-  Pencil,
+  MessageCircle,
+  MoreVertical,
   Phone,
   Plus,
   Search,
   ShieldCheck,
   Trash2,
+  X,
   UserCheck,
   Users,
   Wrench,
+  type LucideIcon,
 } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Popup } from '@/components/ui/popup'
-import type { Customer, CustomerStatus } from '@/data/customers'
+import type { CoverageStatus, Customer, CustomerStatus, PaymentStatus } from '@/data/customers'
+import type { Technician } from '@/data/technicians'
+import {
+  calculateCustomerStatus,
+  calculateNextServiceDate,
+  getCustomerStatusFromFilter,
+  getTodayInputDate,
+  isWithinDateRange,
+  normalizePhoneForWhatsApp,
+  sortCustomersByServiceDue,
+  type CustomerFilterKey,
+  type CustomerSortKey,
+} from '@/lib/customerHelpers'
 import { cn } from '@/lib/utils'
 import {
   createCustomer,
@@ -33,26 +47,44 @@ import {
   updateCustomer,
   type CustomerData,
 } from '@/services/customerService'
+import { createServiceTimeline } from '@/services/serviceTimelineService'
+import { getTechnicians } from '@/services/technicianService'
 
-const statusOptions: Array<CustomerStatus | 'All'> = [
-  'All',
-  'Active',
-  'Service Due',
-  'AMC Expiring',
+const coverageOptions: CoverageStatus[] = ['Active', 'Expiring Soon', 'Expired', 'Not Available']
+const paymentOptions: PaymentStatus[] = ['Paid', 'Pending', 'Partial', 'Overdue']
+const filterChips: Array<{ key: CustomerFilterKey; label: string }> = [
+  { key: 'all', label: 'All' },
+  { key: 'service-due', label: 'Service Due' },
+  { key: 'amc-expiring', label: 'AMC Expiring' },
+  { key: 'warranty-expiring', label: 'Warranty Expiring' },
+  { key: 'payment-due', label: 'Payment Due' },
 ]
-
+const roUnitOptions = [
+  'Aquaguard RO Max',
+  'Kent Supreme',
+  'Pureit Copper+',
+  'Livpure Smart',
+  'AO Smith Z8',
+  'Other',
+]
+const sortOptions: Array<{ value: CustomerSortKey; label: string }> = [
+  { value: 'smart', label: 'Service Priority' },
+  { value: 'name', label: 'Customer Name' },
+  { value: 'nextService', label: 'Next Service Date' },
+  { value: 'lastService', label: 'Last Service Date' },
+  { value: 'paymentStatus', label: 'Payment Status' },
+]
 const customerTableHeaders = [
+  '',
   'Customer',
   'Phone',
   'Area',
   'RO Unit',
   'Next Service',
   'Status',
-  'AMC',
-  'Due',
+  'Payment',
   'Actions',
 ]
-
 const customerExportHeaders = [
   'Customer ID',
   'Name',
@@ -62,19 +94,30 @@ const customerExportHeaders = [
   'Last Service',
   'Next Service',
   'Technician',
-  'AMC / Warranty',
+  'AMC Status',
+  'AMC Expiry Date',
+  'Warranty Status',
+  'Warranty Expiry Date',
+  'Payment Status',
+  'Payment Due Date',
   'Due Amount',
   'Status',
 ]
 
+type DateRangeKey = 'nextService' | 'lastService' | 'amcExpiryDate' | 'warrantyExpiryDate' | 'paymentDueDate'
+type DateRanges = Record<DateRangeKey, { from: string; to: string }>
+
+const emptyDateRanges: DateRanges = {
+  nextService: { from: '', to: '' },
+  lastService: { from: '', to: '' },
+  amcExpiryDate: { from: '', to: '' },
+  warrantyExpiryDate: { from: '', to: '' },
+  paymentDueDate: { from: '', to: '' },
+}
+
 function escapeCsvValue(value: string | number) {
   const text = String(value)
-
-  if (/[",\n\r]/.test(text)) {
-    return `"${text.replaceAll('"', '""')}"`
-  }
-
-  return text
+  return /[",\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text
 }
 
 function downloadCsv(filename: string, rows: string[][]) {
@@ -86,27 +129,39 @@ function downloadCsv(filename: string, rows: string[][]) {
   link.href = url
   link.download = filename
   link.click()
-
   URL.revokeObjectURL(url)
 }
 
 export function Customers() {
-  const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const initialFilter = searchParams.get('filter') as CustomerFilterKey | null
   const [customers, setCustomers] = useState<Customer[]>([])
+  const [technicians, setTechnicians] = useState<Technician[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [isSaving, setIsSaving] = useState(false)
   const [search, setSearch] = useState('')
-  const [status, setStatus] = useState<CustomerStatus | 'All'>('All')
+  const [activeFilter, setActiveFilter] = useState<CustomerFilterKey>(() =>
+    initialFilter && filterChips.some((chip) => chip.key === initialFilter) ? initialFilter : 'all',
+  )
+  const [technicianFilter, setTechnicianFilter] = useState('All')
+  const [areaFilter, setAreaFilter] = useState('All')
+  const [sortKey, setSortKey] = useState<CustomerSortKey>('smart')
+  const [dateRanges, setDateRanges] = useState<DateRanges>(emptyDateRanges)
+  const [draftDateRanges, setDraftDateRanges] = useState<DateRanges>(emptyDateRanges)
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [isAddCustomerOpen, setIsAddCustomerOpen] = useState(false)
+  const [isAdvancedFiltersOpen, setIsAdvancedFiltersOpen] = useState(false)
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null)
+  const [viewingCustomer, setViewingCustomer] = useState<Customer | null>(null)
 
   useEffect(() => {
     let isMounted = true
 
-    void getCustomers()
-      .then((loadedCustomers) => {
+    Promise.all([getCustomers(), getTechnicians()])
+      .then(([loadedCustomers, loadedTechnicians]) => {
         if (isMounted) {
-          setCustomers(loadedCustomers)
+          setCustomers(loadedCustomers.map(normalizeCustomerStatus))
+          setTechnicians(loadedTechnicians)
         }
       })
       .catch((error: unknown) => {
@@ -127,26 +182,80 @@ export function Customers() {
   const selectedCustomer = editingCustomer
   const isCustomerFormOpen = isAddCustomerOpen || selectedCustomer !== null
 
+  const areaOptions = useMemo(
+    () => ['All', ...Array.from(new Set(customers.map((customer) => customer.area).filter(Boolean))).sort()],
+    [customers],
+  )
+  const technicianOptions = useMemo(
+    () => ['All', ...Array.from(new Set(customers.map((customer) => customer.technician).filter(Boolean))).sort()],
+    [customers],
+  )
+
+  const filteredCustomers = useMemo(() => {
+    const query = search.trim().toLowerCase()
+    const expectedStatus = getCustomerStatusFromFilter(activeFilter)
+    const filtered = customers.filter((customer) => {
+      const matchesStatus = expectedStatus === 'All' || customer.status === expectedStatus
+      const matchesSearch =
+        query.length === 0 ||
+        [customer.name, customer.phone, customer.area, customer.roUnit, customer.id]
+          .join(' ')
+          .toLowerCase()
+          .includes(query)
+      const matchesTechnician = technicianFilter === 'All' || customer.technician === technicianFilter
+      const matchesArea = areaFilter === 'All' || customer.area === areaFilter
+      const matchesDates =
+        isWithinDateRange(customer.nextService, dateRanges.nextService.from, dateRanges.nextService.to, 'Next Service') &&
+        isWithinDateRange(customer.lastService, dateRanges.lastService.from, dateRanges.lastService.to, 'Last Service') &&
+        isWithinDateRange(customer.amcExpiryDate, dateRanges.amcExpiryDate.from, dateRanges.amcExpiryDate.to, 'AMC Expiry') &&
+        isWithinDateRange(customer.warrantyExpiryDate, dateRanges.warrantyExpiryDate.from, dateRanges.warrantyExpiryDate.to, 'Warranty Expiry') &&
+        isWithinDateRange(customer.paymentDueDate, dateRanges.paymentDueDate.from, dateRanges.paymentDueDate.to, 'Payment Due')
+
+      return matchesStatus && matchesSearch && matchesTechnician && matchesArea && matchesDates
+    })
+
+    return sortCustomersByServiceDue(filtered, sortKey)
+  }, [activeFilter, areaFilter, customers, dateRanges, search, sortKey, technicianFilter])
+
+  const totalDue = customers.reduce((sum, customer) => sum + customer.dueAmount, 0)
+  const serviceDue = customers.filter((customer) => customer.status === 'Service Due').length
+  const amcExpiring = customers.filter((customer) => customer.status === 'AMC Expiring').length
+  const paymentDue = customers.filter((customer) => customer.status === 'Payment Due').length
+
   const closeCustomerForm = () => {
     setIsAddCustomerOpen(false)
     setEditingCustomer(null)
   }
 
+  const handleFilterChange = (filter: CustomerFilterKey) => {
+    setActiveFilter(filter)
+
+    if (filter === 'all') {
+      setDateRanges(emptyDateRanges)
+      setDraftDateRanges(emptyDateRanges)
+    }
+
+    setSearchParams(filter === 'all' ? {} : { filter })
+  }
+
   const handleSaveCustomer = async (customerData: CustomerData) => {
+    const status = calculateCustomerStatus(customerData)
+    const dataWithStatus = { ...customerData, status }
+
     try {
       setIsSaving(true)
 
       if (selectedCustomer) {
-        await updateCustomer(selectedCustomer.id, customerData)
+        await updateCustomer(selectedCustomer.id, dataWithStatus)
         setCustomers((currentCustomers) =>
           currentCustomers.map((customer) =>
-            customer.id === selectedCustomer.id ? { ...customer, ...customerData } : customer,
+            customer.id === selectedCustomer.id ? { ...customer, ...dataWithStatus } : customer,
           ),
         )
         toast.success('Customer updated successfully')
       } else {
-        const customerId = await createCustomer(customerData)
-        setCustomers((currentCustomers) => [...currentCustomers, { id: customerId, ...customerData }])
+        const customerId = await createCustomer(dataWithStatus)
+        setCustomers((currentCustomers) => [...currentCustomers, { id: customerId, ...dataWithStatus }])
         toast.success('Customer created successfully')
       }
 
@@ -161,14 +270,12 @@ export function Customers() {
 
   const handleDeleteCustomer = async (customer: Customer) => {
     const confirmed = window.confirm(`Delete ${customer.name}? This cannot be undone.`)
-
-    if (!confirmed) {
-      return
-    }
+    if (!confirmed) return
 
     try {
       await deleteCustomer(customer.id)
       setCustomers((currentCustomers) => currentCustomers.filter((item) => item.id !== customer.id))
+      setSelectedIds((currentIds) => currentIds.filter((id) => id !== customer.id))
       toast.success('Customer deleted successfully')
     } catch (error) {
       toast.error('Could not delete customer')
@@ -176,48 +283,68 @@ export function Customers() {
     }
   }
 
-  const filteredCustomers = useMemo(() => {
-    const query = search.trim().toLowerCase()
+  const handleMarkAsServiced = async (customer: Customer) => {
+    const today = getTodayInputDate()
+    const nextService = calculateNextServiceDate(today)
+    const updatedCustomer = {
+      ...customer,
+      lastService: today,
+      nextService,
+      status: calculateCustomerStatus({ ...customer, nextService }),
+    }
 
-    return customers.filter((customer) => {
-      const matchesStatus = status === 'All' || customer.status === status
-      const matchesSearch =
-        query.length === 0 ||
-        [customer.name, customer.phone, customer.area, customer.roUnit, customer.id]
-          .join(' ')
-          .toLowerCase()
-          .includes(query)
+    try {
+      await updateCustomer(customer.id, updatedCustomer)
+      await createServiceTimeline(customer.id, {
+        date: today,
+        title: 'Regular service completed',
+        technician: customer.technician,
+        notes: 'Marked as serviced from customer table',
+        amount: customer.dueAmount || 0,
+      })
+      setCustomers((currentCustomers) =>
+        currentCustomers.map((item) => (item.id === customer.id ? updatedCustomer : item)),
+      )
+      toast.success('Customer marked as serviced')
+    } catch (error) {
+      toast.error('Could not mark customer as serviced')
+      console.error(error)
+    }
+  }
 
-      return matchesStatus && matchesSearch
-    })
-  }, [customers, search, status])
+  const handleExportCustomers = (mode: 'filtered' | 'selected' | 'all') => {
+    const exportCustomers =
+      mode === 'all'
+        ? customers
+        : mode === 'selected'
+          ? filteredCustomers.filter((customer) => selectedIds.includes(customer.id))
+          : filteredCustomers
 
-  const totalDue = customers.reduce((sum, customer) => sum + customer.dueAmount, 0)
-  const serviceDue = customers.filter((customer) => customer.status === 'Service Due').length
-  const amcExpiring = customers.filter((customer) => customer.status === 'AMC Expiring').length
-
-  const handleExportCustomers = () => {
-    if (filteredCustomers.length === 0) {
+    if (exportCustomers.length === 0) {
       toast.info('No customers to export')
       return
     }
 
-    const exportRows = filteredCustomers.map((customer) => [
-      customer.id,
-      customer.name,
-      customer.phone,
-      customer.area,
-      customer.roUnit,
-      customer.lastService,
-      customer.nextService,
-      customer.technician,
-      customer.amcStatus,
-      customer.dueAmount.toString(),
-      customer.status,
-    ])
-
-    downloadCsv('customers.csv', [customerExportHeaders, ...exportRows])
+    downloadCsv('customers.csv', [customerExportHeaders, ...exportCustomers.map(getCustomerExportRow)])
     toast.success('Customers exported successfully')
+  }
+
+  const toggleSelectedCustomer = (customerId: string) => {
+    setSelectedIds((currentIds) =>
+      currentIds.includes(customerId)
+        ? currentIds.filter((id) => id !== customerId)
+        : [...currentIds, customerId],
+    )
+  }
+
+  const toggleAllFiltered = () => {
+    const filteredIds = filteredCustomers.map((customer) => customer.id)
+    const allSelected = filteredIds.length > 0 && filteredIds.every((id) => selectedIds.includes(id))
+    setSelectedIds((currentIds) =>
+      allSelected
+        ? currentIds.filter((id) => !filteredIds.includes(id))
+        : Array.from(new Set([...currentIds, ...filteredIds])),
+    )
   }
 
   return (
@@ -229,10 +356,19 @@ export function Customers() {
           </h1>
         </div>
         <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
-          <Button type="button" variant="outline" className="w-full sm:w-auto" onClick={handleExportCustomers}>
-            <Download size={16} strokeWidth={1.75} />
-            Export
-          </Button>
+          <details className="relative">
+            <summary className="list-none">
+              <Button type="button" variant="outline" className="w-full sm:w-auto">
+                <Download size={16} strokeWidth={1.75} />
+                Export
+              </Button>
+            </summary>
+            <div className="absolute right-0 z-20 mt-2 w-44 rounded-md border bg-card p-1 shadow-lg">
+              <MenuButton label="Filtered customers" onClick={() => handleExportCustomers('filtered')} />
+              <MenuButton label="Selected rows" onClick={() => handleExportCustomers('selected')} />
+              <MenuButton label="All customers" onClick={() => handleExportCustomers('all')} />
+            </div>
+          </details>
           <Button type="button" className="w-full sm:w-auto" onClick={() => setIsAddCustomerOpen(true)}>
             <Plus size={16} strokeWidth={1.75} />
             Add Customer
@@ -244,42 +380,80 @@ export function Customers() {
         <SummaryCard title="Total Customers" value={customers.length.toString()} icon={Users} />
         <SummaryCard title="Service Due" value={serviceDue.toString()} icon={Wrench} tone="primary" />
         <SummaryCard title="AMC Expiring" value={amcExpiring.toString()} icon={ShieldCheck} tone="warning" />
-        <SummaryCard title="Payment Due" value={`₹${totalDue}`} icon={IndianRupee} tone="secondary" />
+        <SummaryCard title="Payment Due" value={`${paymentDue} / Rs. ${totalDue}`} icon={IndianRupee} tone="secondary" />
       </section>
 
       <Card>
-        <CardHeader className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div>
-            <CardTitle className="text-[15px] font-medium">Customer List</CardTitle>
-            <p className="mt-2 text-sm text-muted-foreground">
-              Showing {filteredCustomers.length} of {customers.length} customers
-            </p>
+        <CardHeader className="space-y-4">
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+            <div>
+              <CardTitle className="text-[15px] font-medium">Customer List</CardTitle>
+              <p className="mt-2 text-sm text-muted-foreground">
+                Showing {filteredCustomers.length} of {customers.length} customers
+              </p>
+            </div>
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+              <label className="relative block sm:w-[300px]">
+                <Search
+                  size={17}
+                  strokeWidth={1.75}
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+                />
+                <input
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                  placeholder="Search customer, phone, area, RO, technician"
+                  className="h-9 w-full rounded-md border bg-card pl-10 pr-9 text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground focus:border-primary focus:ring-2 focus:ring-primary/15"
+                />
+                {search ? (
+                  <button
+                    type="button"
+                    onClick={() => setSearch('')}
+                    className="absolute right-2 top-1/2 grid h-6 w-6 -translate-y-1/2 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+                    aria-label="Clear search"
+                  >
+                    <X size={14} strokeWidth={1.75} />
+                  </button>
+                ) : null}
+              </label>
+              <SelectField label="Technician" value={technicianFilter} onChange={setTechnicianFilter} options={technicianOptions} />
+              <SelectField label="Area" value={areaFilter} onChange={setAreaFilter} options={areaOptions} />
+              <SelectField
+                label="Sort"
+                value={sortKey}
+                onChange={(value) => setSortKey(value as CustomerSortKey)}
+                options={sortOptions.map((option) => option.value)}
+                labels={Object.fromEntries(sortOptions.map((option) => [option.value, option.label]))}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setDraftDateRanges(dateRanges)
+                  setIsAdvancedFiltersOpen(true)
+                }}
+              >
+                <SlidersHorizontal size={15} strokeWidth={1.75} />
+                Advanced Filters
+              </Button>
+            </div>
           </div>
-          <div className="flex flex-col gap-3 sm:flex-row">
-            <label className="relative block sm:w-[320px]">
-              <Search
-                size={17}
-                strokeWidth={1.75}
-                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
-              />
-              <input
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder="Search name, phone, area"
-                className="h-10 w-full rounded-md border bg-card pl-10 pr-3 text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground focus:border-primary focus:ring-2 focus:ring-primary/15"
-              />
-            </label>
-            <select
-              value={status}
-              onChange={(event) => setStatus(event.target.value as CustomerStatus | 'All')}
-              className="h-10 rounded-md border bg-card px-3 text-sm text-foreground outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/15"
-            >
-              {statusOptions.map((option) => (
-                <option key={option} value={option}>
-                  {option}
-                </option>
-              ))}
-            </select>
+
+          <div className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-1">
+            {filterChips.map((chip) => (
+              <button
+                key={chip.key}
+                type="button"
+                onClick={() => handleFilterChange(chip.key)}
+                className={cn(
+                  'h-7 shrink-0 rounded-md border px-2.5 text-[11px] font-semibold transition-colors',
+                  activeFilter === chip.key ? 'border-primary bg-[#fff1f3] text-primary shadow-sm' : 'bg-card text-muted-foreground hover:bg-muted',
+                )}
+              >
+                {chip.label}
+              </button>
+            ))}
           </div>
         </CardHeader>
         <CardContent>
@@ -291,15 +465,20 @@ export function Customers() {
             <>
               <CustomersTable
                 customers={filteredCustomers}
-                onViewTimeline={(customerId) => navigate(`/customers/${customerId}/timeline`)}
+                selectedIds={selectedIds}
+                onToggleSelected={toggleSelectedCustomer}
+                onToggleAll={toggleAllFiltered}
+                onViewCustomer={setViewingCustomer}
                 onEditCustomer={setEditingCustomer}
                 onDeleteCustomer={(customer) => void handleDeleteCustomer(customer)}
+                onMarkAsServiced={(customer) => void handleMarkAsServiced(customer)}
               />
               <CustomersCards
                 customers={filteredCustomers}
-                onViewTimeline={(customerId) => navigate(`/customers/${customerId}/timeline`)}
+                onViewCustomer={setViewingCustomer}
                 onEditCustomer={setEditingCustomer}
                 onDeleteCustomer={(customer) => void handleDeleteCustomer(customer)}
+                onMarkAsServiced={(customer) => void handleMarkAsServiced(customer)}
               />
             </>
           ) : (
@@ -307,17 +486,18 @@ export function Customers() {
               <div>
                 <p className="font-semibold text-foreground">No customers found</p>
                 <p className="mt-2 text-sm text-muted-foreground">
-                  Try another name, phone number, area, or status.
+                  Try another name, phone number, area, or filter.
                 </p>
               </div>
             </div>
           )}
         </CardContent>
       </Card>
+
       <Popup
         open={isCustomerFormOpen}
         title={selectedCustomer ? 'Edit Customer' : 'Add Customer'}
-        description="Enter basic customer, RO, service, and AMC details."
+        description="Enter customer, RO, service, AMC, warranty, and payment details."
         onClose={closeCustomerForm}
         footer={
           <>
@@ -333,11 +513,73 @@ export function Customers() {
         <CustomerForm
           key={selectedCustomer?.id ?? 'new-customer'}
           customer={selectedCustomer}
+          technicians={technicians}
           onSubmit={(data) => void handleSaveCustomer(data)}
         />
       </Popup>
+
+      <Popup
+        open={viewingCustomer !== null}
+        title="Customer Details"
+        onClose={() => setViewingCustomer(null)}
+      >
+        {viewingCustomer ? <CustomerDetails customer={viewingCustomer} /> : null}
+      </Popup>
+
+      <Popup
+        open={isAdvancedFiltersOpen}
+        title="Advanced Filters"
+        description="Filter customers by service, AMC, warranty, and payment dates."
+        onClose={() => setIsAdvancedFiltersOpen(false)}
+        footer={
+          <>
+            <Button type="button" variant="outline" onClick={() => setDraftDateRanges(emptyDateRanges)}>
+              Reset Filters
+            </Button>
+            <Button
+              type="button"
+              onClick={() => {
+                setDateRanges(draftDateRanges)
+                setIsAdvancedFiltersOpen(false)
+              }}
+            >
+              Apply Filters
+            </Button>
+          </>
+        }
+      >
+        <DateRangeFilters dateRanges={draftDateRanges} setDateRanges={setDraftDateRanges} />
+      </Popup>
     </div>
   )
+}
+
+function normalizeCustomerStatus(customer: Customer): Customer {
+  return {
+    ...customer,
+    status: calculateCustomerStatus(customer),
+  }
+}
+
+function getCustomerExportRow(customer: Customer) {
+  return [
+    customer.id,
+    customer.name,
+    customer.phone,
+    customer.area,
+    customer.roUnit,
+    customer.lastService,
+    customer.nextService,
+    customer.technician,
+    customer.amcStatus,
+    customer.amcExpiryDate,
+    customer.warrantyStatus,
+    customer.warrantyExpiryDate,
+    customer.paymentStatus,
+    customer.paymentDueDate,
+    customer.dueAmount.toString(),
+    customer.status,
+  ]
 }
 
 type SummaryCardProps = {
@@ -373,40 +615,82 @@ function SummaryCard({ title, value, icon: Icon, tone = 'default' }: SummaryCard
 
 type CustomerListProps = {
   customers: Customer[]
-  onViewTimeline: (customerId: string) => void
+  onViewCustomer: (customer: Customer) => void
   onEditCustomer: (customer: Customer) => void
   onDeleteCustomer: (customer: Customer) => void
+  onMarkAsServiced: (customer: Customer) => void
+}
+
+type CustomersTableProps = CustomerListProps & {
+  selectedIds: string[]
+  onToggleSelected: (customerId: string) => void
+  onToggleAll: () => void
 }
 
 function CustomersTable({
   customers: tableCustomers,
-  onViewTimeline,
+  selectedIds,
+  onToggleSelected,
+  onToggleAll,
+  onViewCustomer,
   onEditCustomer,
   onDeleteCustomer,
-}: CustomerListProps) {
+  onMarkAsServiced,
+}: CustomersTableProps) {
+  const allSelected = tableCustomers.length > 0 && tableCustomers.every((customer) => selectedIds.includes(customer.id))
+
   return (
     <div className="hidden overflow-x-auto rounded-md border lg:block">
-      <table className="w-full min-w-[1080px] border-collapse text-left text-sm">
+      <table className="w-full min-w-[1180px] border-collapse text-left text-sm">
         <thead className="bg-muted">
           <tr>
-            {customerTableHeaders.map((header) => (
+            {customerTableHeaders.map((header, index) => (
               <th
-                key={header}
+                key={`${header}-${index}`}
                 className="border-b px-4 py-3 text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground"
               >
-                {header}
+                {index === 0 ? (
+                  <input type="checkbox" checked={allSelected} onChange={onToggleAll} className="h-4 w-4 accent-[#ff4961]" />
+                ) : (
+                  header
+                )}
               </th>
             ))}
           </tr>
         </thead>
         <tbody>
           {tableCustomers.map((customer) => (
-            <tr key={customer.id} className="bg-card transition-colors hover:bg-muted/55">
+            <tr
+              key={customer.id}
+              className="cursor-pointer bg-card transition-colors hover:bg-muted/55"
+              onClick={() => onViewCustomer(customer)}
+            >
               <td className="border-b px-4 py-4">
-                <p className="font-semibold text-foreground">{customer.name}</p>
+                <input
+                  type="checkbox"
+                  checked={selectedIds.includes(customer.id)}
+                  onClick={(event) => event.stopPropagation()}
+                  onChange={() => onToggleSelected(customer.id)}
+                  className="h-4 w-4 accent-[#ff4961]"
+                />
+              </td>
+              <td className="border-b px-4 py-4">
+                <button
+                  type="button"
+                  onClick={() => onViewCustomer(customer)}
+                  className="cursor-pointer text-left font-semibold text-primary hover:underline"
+                >
+                  {customer.name}
+                </button>
                 <p className="mt-1 text-xs text-muted-foreground">{customer.id}</p>
               </td>
-              <td className="border-b px-4 py-4 text-muted-foreground">{customer.phone}</td>
+              <td className="border-b px-4 py-4">
+                <div className="flex items-center gap-2 text-muted-foreground">
+                  <span>{customer.phone}</span>
+                  <PhoneLink phone={customer.phone} />
+                  <WhatsAppLink phone={customer.phone} />
+                </div>
+              </td>
               <td className="border-b px-4 py-4 text-muted-foreground">{customer.area}</td>
               <td className="border-b px-4 py-4 text-muted-foreground">{customer.roUnit}</td>
               <td className="border-b px-4 py-4">
@@ -416,42 +700,19 @@ function CustomersTable({
               <td className="border-b px-4 py-4">
                 <StatusBadge status={customer.status} />
               </td>
-              <td className="border-b px-4 py-4 text-muted-foreground">{customer.amcStatus}</td>
               <td className="border-b px-4 py-4">
-                <span className={cn('font-semibold', customer.dueAmount > 0 ? 'text-primary' : 'text-secondary')}>
-                  {customer.dueAmount > 0 ? `₹${customer.dueAmount}` : 'Paid'}
-                </span>
+                <PaymentBadge status={customer.paymentStatus} />
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {customer.dueAmount > 0 ? `Rs. ${customer.dueAmount}` : 'No due'}
+                </p>
               </td>
               <td className="border-b px-4 py-4">
-                <div className="flex min-w-[220px] flex-nowrap gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => onViewTimeline(customer.id)}
-                  >
-                    <History size={15} strokeWidth={1.75} />
-                    View
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => onEditCustomer(customer)}
-                  >
-                    <Pencil size={15} strokeWidth={1.75} />
-                    Edit
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => onDeleteCustomer(customer)}
-                  >
-                    <Trash2 size={15} strokeWidth={1.75} />
-                    Delete
-                  </Button>
-                </div>
+                <ActionMenu
+                  customer={customer}
+                  onEditCustomer={onEditCustomer}
+                  onDeleteCustomer={onDeleteCustomer}
+                  onMarkAsServiced={onMarkAsServiced}
+                />
               </td>
             </tr>
           ))}
@@ -461,139 +722,291 @@ function CustomersTable({
   )
 }
 
-function CustomersCards({
-  customers: cardCustomers,
-  onViewTimeline,
+function ActionMenu({
+  customer,
   onEditCustomer,
   onDeleteCustomer,
-}: CustomerListProps) {
-  const [expandedCustomerId, setExpandedCustomerId] = useState<string | null>(null)
+  onMarkAsServiced,
+}: {
+  customer: Customer
+  onEditCustomer: (customer: Customer) => void
+  onDeleteCustomer: (customer: Customer) => void
+  onMarkAsServiced: (customer: Customer) => void
+}) {
+  const [isOpen, setIsOpen] = useState(false)
+
+  const handleMenuAction = (action: () => void) => {
+    action()
+    setIsOpen(false)
+  }
 
   return (
-    <div className="space-y-3 lg:hidden">
-      {cardCustomers.map((customer) => {
-        const isExpanded = expandedCustomerId === customer.id
-
-        return (
-          <div
-            key={customer.id}
-            className={cn(
-              'rounded-md border p-4',
-              customer.status === 'Active' && 'border-[#c8f3e4] bg-[#f3fdf9]',
-              customer.status === 'Service Due' && 'border-[#ffd0d7] bg-[#fff6f7]',
-              customer.status === 'AMC Expiring' && 'border-[#ffe2b8] bg-[#fffbf2]',
-            )}
-          >
-            <div className="flex items-start justify-between gap-3 border-b border-white/70 pb-3">
-              <div className="min-w-0">
-                <p className="truncate text-base font-semibold text-foreground">{customer.name}</p>
-                <div className="mt-1 flex flex-wrap items-center gap-2">
-                  <span className="rounded bg-card/70 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                    {customer.id}
-                  </span>
-                  <StatusBadge status={customer.status} />
-                </div>
-              </div>
-              <span
-                className={cn(
-                  'grid h-9 w-9 shrink-0 place-items-center rounded-md',
-                  customer.status === 'Active' && 'bg-[#ecfbf6] text-secondary',
-                  customer.status === 'Service Due' && 'bg-[#fff1f3] text-primary',
-                  customer.status === 'AMC Expiring' && 'bg-[#fff6e7] text-[#ff9f43]',
-                )}
-              >
-                <Users size={18} strokeWidth={1.75} />
-              </span>
-            </div>
-
-            <div className="mt-3 grid grid-cols-2 gap-2">
-              <QuickFact icon={Phone} label="Phone" value={customer.phone} />
-              <QuickFact icon={MapPin} label="Area" value={customer.area} />
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setExpandedCustomerId(isExpanded ? null : customer.id)}
-              className="mt-3 flex w-full cursor-pointer items-center justify-between gap-3 rounded-md border bg-card/75 px-3 py-2 text-left transition-colors hover:bg-card"
-            >
-              <span>
-                <span className="block text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                  {isExpanded ? 'Hide details' : 'Details'}
-                </span>
-                <span className="mt-0.5 block text-sm font-semibold text-foreground">
-                  Next service: {customer.nextService}
-                </span>
-              </span>
-              <ChevronDown
-                size={16}
-                strokeWidth={1.75}
-                className={cn('shrink-0 text-muted-foreground transition-transform', isExpanded && 'rotate-180')}
-              />
-            </button>
-
-            {isExpanded ? (
-              <>
-                <div className="mt-3 grid gap-2 text-sm">
-                  <InfoLine icon={Droplets} label="RO Unit" text={customer.roUnit} strong />
-                </div>
-                <div className="mt-3 grid gap-2 rounded-md border bg-card/75 p-3 text-sm">
-                  <InfoLine icon={CalendarClock} label="Next Service" text={customer.nextService} strong />
-                  <InfoLine icon={UserCheck} label="Technician" text={customer.technician} />
-                  <InfoLine icon={ShieldCheck} label="AMC" text={customer.amcStatus} strong />
-                </div>
-                <div className="mt-4 grid grid-cols-2 gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="w-full"
-                    onClick={() => onViewTimeline(customer.id)}
-                  >
-                    <History size={15} strokeWidth={1.75} />
-                    View
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="w-full"
-                    onClick={() => onEditCustomer(customer)}
-                  >
-                    <Pencil size={15} strokeWidth={1.75} />
-                    Edit
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="w-full"
-                    onClick={() => onDeleteCustomer(customer)}
-                  >
-                    <Trash2 size={15} strokeWidth={1.75} />
-                    Delete
-                  </Button>
-                  <Button type="button" size="sm" variant="secondary" className="w-full">
-                    Call
-                  </Button>
-                </div>
-              </>
-            ) : null}
+    <div className="relative">
+      <Button
+        type="button"
+        size="icon"
+        variant={isOpen ? 'outline' : 'ghost'}
+        className={cn('h-8 w-8', isOpen && 'bg-muted text-primary')}
+        aria-label={`Actions for ${customer.name}`}
+        aria-expanded={isOpen}
+        onClick={(event) => {
+          event.stopPropagation()
+          setIsOpen((current) => !current)
+        }}
+      >
+        <MoreVertical size={17} strokeWidth={1.75} />
+      </Button>
+      {isOpen ? (
+        <div className="absolute right-0 z-20 mt-1.5 w-44 overflow-hidden rounded-md border bg-card shadow-lg">
+          <div className="p-0.5">
+          <MenuButton label="Edit" icon={UserCheck} onClick={(event) => {
+            event.stopPropagation()
+            handleMenuAction(() => onEditCustomer(customer))
+          }} />
+          <MenuButton label="Mark as Serviced" icon={CheckCircle2} onClick={(event) => {
+            event.stopPropagation()
+            handleMenuAction(() => onMarkAsServiced(customer))
+          }} />
           </div>
-        )
-      })}
+          <div className="border-t p-0.5">
+          <MenuButton label="Delete" icon={Trash2} danger onClick={(event) => {
+            event.stopPropagation()
+            handleMenuAction(() => onDeleteCustomer(customer))
+          }} />
+          </div>
+        </div>
+      ) : null}
     </div>
   )
 }
 
-function QuickFact({
-  icon: Icon,
-  label,
-  value,
+function CustomersCards({
+  customers: cardCustomers,
+  onViewCustomer,
+  onEditCustomer,
+  onDeleteCustomer,
+  onMarkAsServiced,
+}: CustomerListProps) {
+  return (
+    <div className="space-y-3 lg:hidden">
+      {cardCustomers.map((customer) => (
+        <div key={customer.id} className="rounded-md border p-4">
+          <div className="flex items-start justify-between gap-3 border-b pb-3">
+            <div className="min-w-0">
+              <button type="button" onClick={() => onViewCustomer(customer)} className="truncate text-base font-semibold text-primary">
+                {customer.name}
+              </button>
+              <div className="mt-1 flex flex-wrap items-center gap-2">
+                <span className="rounded bg-card/70 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+                  {customer.id}
+                </span>
+                <StatusBadge status={customer.status} />
+              </div>
+            </div>
+            <ActionMenu
+              customer={customer}
+              onEditCustomer={onEditCustomer}
+              onDeleteCustomer={onDeleteCustomer}
+              onMarkAsServiced={onMarkAsServiced}
+            />
+          </div>
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            <QuickFact icon={Phone} label="Phone" value={customer.phone} />
+            <QuickFact icon={MapPin} label="Area" value={customer.area} />
+            <QuickFact icon={CalendarClock} label="Next" value={customer.nextService} />
+            <QuickFact icon={ShieldCheck} label="Payment" value={customer.paymentStatus} />
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+const emptyCustomerData: CustomerData = {
+  name: '',
+  phone: '',
+  area: '',
+  roUnit: '',
+  lastService: getTodayInputDate(),
+  nextService: calculateNextServiceDate(getTodayInputDate()),
+  technician: '',
+  amcStatus: 'Not Available',
+  amcExpiryDate: '',
+  warrantyStatus: 'Not Available',
+  warrantyExpiryDate: '',
+  paymentStatus: 'Paid',
+  paymentDueDate: '',
+  dueAmount: 0,
+  status: 'Active',
+}
+
+function getCustomerFormData(customer: Customer | null): CustomerData {
+  if (!customer) return emptyCustomerData
+  return {
+    name: customer.name,
+    phone: customer.phone,
+    area: customer.area,
+    roUnit: customer.roUnit,
+    lastService: customer.lastService || getTodayInputDate(),
+    nextService: customer.nextService || calculateNextServiceDate(customer.lastService || getTodayInputDate()),
+    technician: customer.technician,
+    amcStatus: customer.amcStatus,
+    amcExpiryDate: customer.amcExpiryDate,
+    warrantyStatus: customer.warrantyStatus,
+    warrantyExpiryDate: customer.warrantyExpiryDate,
+    paymentStatus: customer.paymentStatus,
+    paymentDueDate: customer.paymentDueDate,
+    dueAmount: customer.dueAmount,
+    status: customer.status,
+  }
+}
+
+function CustomerForm({
+  customer,
+  technicians,
+  onSubmit,
 }: {
-  icon: typeof Phone
-  label: string
-  value: string
+  customer: Customer | null
+  technicians: Technician[]
+  onSubmit: (customerData: CustomerData) => void
 }) {
+  const [formData, setFormData] = useState<CustomerData>(() => getCustomerFormData(customer))
+  const calculatedStatus = calculateCustomerStatus(formData)
+  const technicianOptionsForForm = Array.from(
+    new Set(technicians.map((technician) => technician.name).filter(Boolean)),
+  )
+
+  const updateField = (field: keyof CustomerData, value: string) => {
+    setFormData((currentData) => {
+      const nextData = {
+        ...currentData,
+        [field]: field === 'dueAmount' ? Number(value) : value,
+      }
+
+      if (field === 'lastService') {
+        nextData.nextService = calculateNextServiceDate(value)
+      }
+
+      return nextData
+    })
+  }
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    onSubmit({ ...formData, status: calculatedStatus })
+  }
+
+  return (
+    <form id="customer-form" className="space-y-5" onSubmit={handleSubmit}>
+      <div className="grid gap-4 md:grid-cols-2">
+        <FormField label="Customer Name" value={formData.name} onChange={(value) => updateField('name', value)} required />
+        <FormField label="Phone" value={formData.phone} onChange={(value) => updateField('phone', value)} required />
+        <FormField label="Area" value={formData.area} onChange={(value) => updateField('area', value)} required />
+        <SearchableField label="Technician" value={formData.technician} options={technicianOptionsForForm} onChange={(value) => updateField('technician', value)} required />
+      </div>
+
+      <div className="grid gap-4 md:grid-cols-2">
+        <SearchableField label="RO Unit" value={formData.roUnit} options={roUnitOptions} onChange={(value) => updateField('roUnit', value)} required />
+        <FormField label="Last Service Date" type="date" value={formData.lastService} onChange={(value) => updateField('lastService', value)} required />
+        <FormField label="Next Service Date" type="date" value={formData.nextService} onChange={(value) => updateField('nextService', value)} required readOnly />
+        <ReadonlyField label="Calculated Status" value={calculatedStatus} />
+      </div>
+
+      <div className="grid gap-4 md:grid-cols-2">
+        <SelectLabel label="AMC Status" value={formData.amcStatus} options={coverageOptions} onChange={(value) => updateField('amcStatus', value)} required />
+        <FormField label="AMC Expiry Date" type="date" value={formData.amcExpiryDate} onChange={(value) => updateField('amcExpiryDate', value)} />
+        <SelectLabel label="Warranty Status" value={formData.warrantyStatus} options={coverageOptions} onChange={(value) => updateField('warrantyStatus', value)} required />
+        <FormField label="Warranty Expiry Date" type="date" value={formData.warrantyExpiryDate} onChange={(value) => updateField('warrantyExpiryDate', value)} />
+      </div>
+
+      <div className="grid gap-4 md:grid-cols-2">
+        <SelectLabel label="Payment Status" value={formData.paymentStatus} options={paymentOptions} onChange={(value) => updateField('paymentStatus', value)} required />
+        <FormField label="Payment Due Date" type="date" value={formData.paymentDueDate} onChange={(value) => updateField('paymentDueDate', value)} />
+        <FormField label="Due Amount" type="number" value={formData.dueAmount.toString()} onChange={(value) => updateField('dueAmount', value)} min="0" />
+      </div>
+    </form>
+  )
+}
+
+function DateRangeFilters({
+  dateRanges,
+  setDateRanges,
+}: {
+  dateRanges: DateRanges
+  setDateRanges: (dateRanges: DateRanges) => void
+}) {
+  const updateRange = (key: DateRangeKey, side: 'from' | 'to', value: string) => {
+    setDateRanges({ ...dateRanges, [key]: { ...dateRanges[key], [side]: value } })
+  }
+
+  const clearRange = (key: DateRangeKey) => {
+    setDateRanges({ ...dateRanges, [key]: { from: '', to: '' } })
+  }
+
+  return (
+    <div className="space-y-3">
+      <p className="text-sm text-muted-foreground">
+        Select start and end date to filter records between dates.
+      </p>
+      <div className="grid gap-3 md:grid-cols-2">
+      {([
+        ['nextService', 'Next Service'],
+        ['lastService', 'Last Service'],
+        ['amcExpiryDate', 'AMC Expiry'],
+        ['warrantyExpiryDate', 'Warranty Expiry'],
+        ['paymentDueDate', 'Payment Due'],
+      ] as Array<[DateRangeKey, string]>).map(([key, label]) => (
+        <div key={key} className="rounded-md border bg-muted/25 p-3">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground">{label}</span>
+            <button type="button" className="text-xs font-semibold text-primary" onClick={() => clearRange(key)}>
+              Clear
+            </button>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <label className="block">
+              <span className="mb-1 block text-[11px] font-semibold text-muted-foreground">From</span>
+              <input type="date" aria-label={`${label} from`} value={dateRanges[key].from} onChange={(event) => updateRange(key, 'from', event.target.value)} className="h-9 w-full rounded-md border bg-card px-2 text-xs outline-none focus:border-primary focus:ring-2 focus:ring-primary/15" />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-[11px] font-semibold text-muted-foreground">To</span>
+              <input type="date" aria-label={`${label} to`} value={dateRanges[key].to} onChange={(event) => updateRange(key, 'to', event.target.value)} className="h-9 w-full rounded-md border bg-card px-2 text-xs outline-none focus:border-primary focus:ring-2 focus:ring-primary/15" />
+            </label>
+          </div>
+        </div>
+      ))}
+      </div>
+    </div>
+  )
+}
+
+function CustomerDetails({ customer }: { customer: Customer }) {
+  return (
+    <div className="grid gap-3 md:grid-cols-2">
+      {[
+        ['Customer ID', customer.id],
+        ['Name', customer.name],
+        ['Phone', customer.phone],
+        ['Area', customer.area],
+        ['RO Unit', customer.roUnit],
+        ['Technician', customer.technician],
+        ['Last Service', customer.lastService],
+        ['Next Service', customer.nextService],
+        ['AMC', customer.amcStatus],
+        ['Warranty', customer.warrantyStatus],
+        ['Payment', customer.paymentStatus],
+        ['Due Amount', `Rs. ${customer.dueAmount}`],
+      ].map(([label, value]) => (
+        <div key={label} className="rounded-md border bg-muted/35 px-3 py-3">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">{label}</p>
+          <p className="mt-1 font-semibold text-foreground">{value || 'Not set'}</p>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function QuickFact({ icon: Icon, label, value }: { icon: typeof Phone; label: string; value: string }) {
   return (
     <div className="min-w-0 rounded-md border bg-card/70 px-3 py-2">
       <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
@@ -605,156 +1018,215 @@ function QuickFact({
   )
 }
 
-const emptyCustomerData: CustomerData = {
-  name: '',
-  phone: '',
-  area: '',
-  roUnit: '',
-  lastService: '',
-  nextService: '',
-  technician: '',
-  amcStatus: '',
-  dueAmount: 0,
-  status: 'Active',
-}
-
-function getCustomerFormData(customer: Customer | null): CustomerData {
-  if (!customer) {
-    return emptyCustomerData
-  }
-
-  return {
-    name: customer.name,
-    phone: customer.phone,
-    area: customer.area,
-    roUnit: customer.roUnit,
-    lastService: customer.lastService,
-    nextService: customer.nextService,
-    technician: customer.technician,
-    amcStatus: customer.amcStatus,
-    dueAmount: customer.dueAmount,
-    status: customer.status,
-  }
-}
-
-function CustomerForm({
-  customer,
-  onSubmit,
-}: {
-  customer: Customer | null
-  onSubmit: (customerData: CustomerData) => void
-}) {
-  const [formData, setFormData] = useState<CustomerData>(() => getCustomerFormData(customer))
-
-  const updateField = (field: keyof CustomerData, value: string) => {
-    setFormData((currentData) => ({
-      ...currentData,
-      [field]: field === 'dueAmount' ? Number(value) : value,
-    }))
-  }
-
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    onSubmit(formData)
-  }
-
+function MenuButton({ label, onClick, icon: Icon, danger = false }: { label: string; onClick: (event: MouseEvent<HTMLButtonElement>) => void; icon?: LucideIcon; danger?: boolean }) {
   return (
-    <form id="customer-form" className="space-y-5" onSubmit={handleSubmit}>
-      <div className="grid gap-4 md:grid-cols-2">
-        <FormField label="Customer Name" value={formData.name} onChange={(value) => updateField('name', value)} required />
-        <FormField label="Phone Number" value={formData.phone} onChange={(value) => updateField('phone', value)} required />
-        <FormField label="Area" value={formData.area} onChange={(value) => updateField('area', value)} required />
-        <FormField label="Technician" value={formData.technician} onChange={(value) => updateField('technician', value)} required />
-      </div>
-
-      <div className="grid gap-4 md:grid-cols-2">
-        <FormField label="RO Brand / Model" value={formData.roUnit} onChange={(value) => updateField('roUnit', value)} required />
-        <FormField label="Last Service" value={formData.lastService} onChange={(value) => updateField('lastService', value)} required />
-        <FormField label="Next Service" value={formData.nextService} onChange={(value) => updateField('nextService', value)} required />
-        <label className="block">
-          <span className="text-sm font-medium text-muted-foreground">Customer Status</span>
-          <select
-            value={formData.status}
-            onChange={(event) => updateField('status', event.target.value as CustomerStatus)}
-            className="mt-2 h-10 w-full rounded-md border bg-card px-3 text-sm text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/15"
-          >
-            {statusOptions
-              .filter((option) => option !== 'All')
-              .map((option) => (
-                <option key={option} value={option}>
-                  {option}
-                </option>
-              ))}
-          </select>
-        </label>
-      </div>
-
-      <div className="grid gap-4 md:grid-cols-2">
-        <FormField label="AMC / Warranty" value={formData.amcStatus} onChange={(value) => updateField('amcStatus', value)} required />
-        <FormField label="Due Amount" type="number" value={formData.dueAmount.toString()} onChange={(value) => updateField('dueAmount', value)} min="0" />
-      </div>
-    </form>
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        'flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs font-medium transition-colors',
+        danger ? 'text-primary hover:bg-[#fff1f3]' : 'text-foreground hover:bg-muted',
+      )}
+    >
+      {Icon ? (
+        <span
+          className={cn(
+            'grid h-6 w-6 shrink-0 place-items-center rounded-md',
+            danger ? 'bg-[#fff1f3] text-primary' : 'bg-muted text-muted-foreground',
+          )}
+        >
+          <Icon size={13} strokeWidth={1.75} />
+        </span>
+      ) : null}
+      {label}
+    </button>
   )
 }
 
-function FormField({
+function PhoneLink({ phone }: { phone: string }) {
+  return (
+    <a
+      href={`tel:${phone}`}
+      onClick={(event) => event.stopPropagation()}
+      className="grid h-7 w-7 place-items-center rounded-md border bg-card text-primary"
+      aria-label="Call customer"
+    >
+      <Phone size={14} strokeWidth={1.75} />
+    </a>
+  )
+}
+
+function WhatsAppLink({ phone }: { phone: string }) {
+  return (
+    <a
+      href={`https://wa.me/${normalizePhoneForWhatsApp(phone)}`}
+      target="_blank"
+      rel="noreferrer"
+      onClick={(event) => event.stopPropagation()}
+      className="grid h-7 w-7 place-items-center rounded-md border bg-card text-secondary"
+      aria-label="WhatsApp customer"
+    >
+      <MessageCircle size={14} strokeWidth={1.75} />
+    </a>
+  )
+}
+
+function SelectField({
   label,
   value,
   onChange,
-  type = 'text',
-  required = false,
-  min,
+  options,
+  labels = {},
 }: {
   label: string
   value: string
   onChange: (value: string) => void
-  type?: string
-  required?: boolean
-  min?: string
+  options: string[]
+  labels?: Record<string, string>
 }) {
   return (
-    <label className="block">
-      <span className="text-sm font-medium text-muted-foreground">{label}</span>
-      <input
-        type={type}
-        value={value}
-        min={min}
-        required={required}
-        onChange={(event) => onChange(event.target.value)}
-        className="mt-2 h-10 w-full rounded-md border bg-card px-3 text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground focus:border-primary focus:ring-2 focus:ring-primary/15"
-      />
+    <label className="flex items-center gap-2 rounded-md border bg-card px-2 focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/15">
+      <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">{label}</span>
+      <select value={value} onChange={(event) => onChange(event.target.value)} className="h-9 min-w-[120px] bg-transparent text-sm font-medium text-foreground outline-none">
+        {options.map((option) => (
+          <option key={option} value={option}>{labels[option] ?? option}</option>
+        ))}
+      </select>
     </label>
   )
 }
 
-type InfoLineProps = {
-  icon: typeof Phone
-  label: string
-  text: string
-  strong?: boolean
-}
-
-function InfoLine({ icon: Icon, label, text, strong = false }: InfoLineProps) {
+function SelectLabel({ label, value, options, onChange, required = false }: { label: string; value: string; options: string[]; onChange: (value: string) => void; required?: boolean }) {
   return (
-    <div className="flex items-start gap-2">
-      <Icon size={15} strokeWidth={1.75} className="mt-0.5 shrink-0 text-muted-foreground" />
-      <p className="min-w-0">
-        <span className="block text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-          {label}
-        </span>
-        <span className={cn('mt-0.5 block truncate', strong ? 'font-semibold text-foreground' : 'text-foreground')}>
-          {text}
-        </span>
-      </p>
-    </div>
+    <label className="block">
+      <FieldLabel label={label} required={required} />
+      <select value={value} required={required} onChange={(event) => onChange(event.target.value)} className="mt-2 h-10 w-full rounded-md border bg-card px-3 text-sm text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/15">
+        {options.map((option) => (
+          <option key={option} value={option}>{option}</option>
+        ))}
+      </select>
+    </label>
   )
 }
 
-type StatusBadgeProps = {
-  status: CustomerStatus
+function SearchableField({ label, value, options, onChange, required = false }: { label: string; value: string; options: string[]; onChange: (value: string) => void; required?: boolean }) {
+  const wrapperRef = useRef<HTMLLabelElement | null>(null)
+  const [isOpen, setIsOpen] = useState(false)
+  const [query, setQuery] = useState(value)
+  const [activeIndex, setActiveIndex] = useState(0)
+  const filteredOptions = options.filter((option) => option.toLowerCase().includes(query.trim().toLowerCase()))
+
+  useEffect(() => {
+    const handleClickOutside = (event: globalThis.MouseEvent) => {
+      if (!wrapperRef.current?.contains(event.target as Node)) {
+        setIsOpen(false)
+      }
+    }
+
+    document.addEventListener('mousedown', handleClickOutside)
+    return () => document.removeEventListener('mousedown', handleClickOutside)
+  }, [])
+
+  const selectOption = (option: string) => {
+    onChange(option)
+    setQuery(option)
+    setIsOpen(false)
+  }
+
+  return (
+    <label ref={wrapperRef} className="relative block">
+      <FieldLabel label={label} required={required} />
+      <div className="relative mt-2">
+        <Search size={15} strokeWidth={1.75} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+        <input
+          value={query}
+          required={required}
+          onFocus={() => setIsOpen(true)}
+          onChange={(event) => {
+            setQuery(event.target.value)
+            onChange(event.target.value)
+            setActiveIndex(0)
+            setIsOpen(true)
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'ArrowDown') {
+              event.preventDefault()
+              setActiveIndex((current) => Math.min(current + 1, Math.max(filteredOptions.length - 1, 0)))
+            }
+
+            if (event.key === 'ArrowUp') {
+              event.preventDefault()
+              setActiveIndex((current) => Math.max(current - 1, 0))
+            }
+
+            if (event.key === 'Enter' && isOpen && filteredOptions[activeIndex]) {
+              event.preventDefault()
+              selectOption(filteredOptions[activeIndex])
+            }
+
+            if (event.key === 'Escape') {
+              setIsOpen(false)
+            }
+          }}
+          className="h-10 w-full rounded-md border bg-white pl-10 pr-3 text-sm text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/15"
+        />
+      </div>
+      {isOpen ? (
+        <div className="absolute z-30 mt-1 max-h-56 w-full overflow-y-auto rounded-md border bg-white p-1 shadow-lg">
+          {filteredOptions.length > 0 ? (
+            filteredOptions.map((option, index) => (
+              <button
+                key={option}
+                type="button"
+                onClick={() => selectOption(option)}
+                className={cn(
+                  'flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-sm transition-colors',
+                  option === value && 'bg-[#fff1f3] font-semibold text-primary',
+                  option !== value && index === activeIndex && 'bg-muted text-foreground',
+                  option !== value && index !== activeIndex && 'text-foreground hover:bg-muted',
+                )}
+              >
+                <span className="truncate">{option}</span>
+                {option === value ? <CheckCircle2 size={15} strokeWidth={1.75} /> : null}
+              </button>
+            ))
+          ) : (
+            <p className="px-3 py-2 text-sm text-muted-foreground">No options found</p>
+          )}
+        </div>
+      ) : null}
+    </label>
+  )
 }
 
-function StatusBadge({ status }: StatusBadgeProps) {
+function FormField({ label, value, onChange, type = 'text', required = false, min, readOnly = false }: { label: string; value: string; onChange: (value: string) => void; type?: string; required?: boolean; min?: string; readOnly?: boolean }) {
+  return (
+    <label className="block">
+      <FieldLabel label={label} required={required} />
+      <input type={type} value={value} min={min} required={required} readOnly={readOnly} onChange={(event) => onChange(event.target.value)} className={cn('mt-2 h-10 w-full rounded-md border px-3 text-sm text-foreground outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/15', readOnly ? 'bg-muted/45' : 'bg-card')} />
+    </label>
+  )
+}
+
+function ReadonlyField({ label, value }: { label: string; value: string }) {
+  return (
+    <label className="block">
+      <span className="text-sm font-medium text-muted-foreground">{label}</span>
+      <input value={value} readOnly className="mt-2 h-10 w-full rounded-md border bg-muted/45 px-3 text-sm text-foreground outline-none" />
+    </label>
+  )
+}
+
+function FieldLabel({ label, required }: { label: string; required?: boolean }) {
+  return (
+    <span className="text-sm font-medium text-muted-foreground">
+      {label}
+      {required ? <span className="ml-1 text-primary">*</span> : null}
+    </span>
+  )
+}
+
+function StatusBadge({ status }: { status: CustomerStatus }) {
   return (
     <span
       className={cn(
@@ -762,6 +1234,24 @@ function StatusBadge({ status }: StatusBadgeProps) {
         status === 'Active' && 'bg-[#ecfbf6] text-secondary',
         status === 'Service Due' && 'bg-[#fff1f3] text-primary',
         status === 'AMC Expiring' && 'bg-[#fff6e7] text-[#ff9f43]',
+        status === 'Warranty Expiring' && 'bg-[#fff6e7] text-[#ff9f43]',
+        status === 'Payment Due' && 'bg-[#fff1f3] text-primary',
+      )}
+    >
+      {status}
+    </span>
+  )
+}
+
+function PaymentBadge({ status }: { status: PaymentStatus }) {
+  return (
+    <span
+      className={cn(
+        'inline-flex rounded-md px-2.5 py-1 text-xs font-semibold',
+        status === 'Paid' && 'bg-[#ecfbf6] text-secondary',
+        status === 'Pending' && 'bg-muted text-muted-foreground',
+        status === 'Partial' && 'bg-[#fff6e7] text-[#ff9f43]',
+        status === 'Overdue' && 'bg-[#fff1f3] text-primary',
       )}
     >
       {status}

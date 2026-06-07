@@ -29,7 +29,12 @@ function toCustomer(id: string, data: Partial<CustomerData>): Customer {
     lastService: data.lastService ?? '',
     nextService: data.nextService ?? '',
     technician: data.technician ?? '',
-    amcStatus: data.amcStatus ?? '',
+    amcStatus: data.amcStatus ?? 'Not Available',
+    amcExpiryDate: data.amcExpiryDate ?? '',
+    warrantyStatus: data.warrantyStatus ?? 'Not Available',
+    warrantyExpiryDate: data.warrantyExpiryDate ?? '',
+    paymentStatus: data.paymentStatus ?? (Number(data.dueAmount ?? 0) > 0 ? 'Pending' : 'Paid'),
+    paymentDueDate: data.paymentDueDate ?? '',
     dueAmount: Number(data.dueAmount ?? 0),
     status: data.status ?? 'Active',
   }

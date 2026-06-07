@@ -1,4 +1,13 @@
-export type CustomerStatus = 'Active' | 'Service Due' | 'AMC Expiring'
+export type CustomerStatus =
+  | 'Active'
+  | 'Service Due'
+  | 'AMC Expiring'
+  | 'Warranty Expiring'
+  | 'Payment Due'
+
+export type CoverageStatus = 'Active' | 'Expiring Soon' | 'Expired' | 'Not Available'
+
+export type PaymentStatus = 'Paid' | 'Pending' | 'Partial' | 'Overdue'
 
 export type Customer = {
   id: string
@@ -9,7 +18,12 @@ export type Customer = {
   lastService: string
   nextService: string
   technician: string
-  amcStatus: string
+  amcStatus: CoverageStatus
+  amcExpiryDate: string
+  warrantyStatus: CoverageStatus
+  warrantyExpiryDate: string
+  paymentStatus: PaymentStatus
+  paymentDueDate: string
   dueAmount: number
   status: CustomerStatus
 }

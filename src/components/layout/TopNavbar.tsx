@@ -1,14 +1,18 @@
 import {
   Bell,
   Globe2,
+  LogOut,
   Mail,
   Menu,
   Search,
   SlidersHorizontal,
 } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
+import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
+import { useAuth } from '@/context/authContextCore'
+import { logoutUser } from '@/services/authService'
 
 type TopNavbarProps = {
   onMenuClick: () => void
@@ -16,6 +20,18 @@ type TopNavbarProps = {
 
 export function TopNavbar({ onMenuClick }: TopNavbarProps) {
   const navigate = useNavigate()
+  const { adminProfile, currentUser } = useAuth()
+  const initials = adminProfile?.initials || currentUser?.email?.charAt(0).toUpperCase() || '--'
+
+  const handleLogout = async () => {
+    try {
+      await logoutUser()
+      navigate('/login', { replace: true })
+    } catch (error) {
+      toast.error('Could not log out')
+      console.error(error)
+    }
+  }
 
   return (
     <header className="fixed left-0 right-0 top-0 z-50 border-b bg-card/95 backdrop-blur admin-nav-shadow">
@@ -74,8 +90,11 @@ export function TopNavbar({ onMenuClick }: TopNavbarProps) {
             className="ml-1 grid h-9 w-9 cursor-pointer place-items-center rounded-md border bg-[#eef2ff] text-xs font-semibold text-foreground shadow-sm"
             aria-label="User profile"
           >
-            AK
+            {initials}
           </button>
+          <Button type="button" variant="ghost" size="icon" aria-label="Logout" onClick={handleLogout}>
+            <LogOut size={18} strokeWidth={1.75} />
+          </Button>
         </div>
       </div>
     </header>
