@@ -1,9 +1,9 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   ChevronDown,
-  CheckCircle2,
   Clock,
   Download,
+  Edit3,
   MapPin,
   Phone,
   Plus,
@@ -13,114 +13,57 @@ import {
   Wrench,
 } from 'lucide-react'
 
+import { ServiceRequestModal } from '@/components/ui/ServiceRequestModal'
+import { ActionMenu } from '@/components/ui/ActionMenu'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import {
+  closeServiceRequest,
+  createServiceRequest,
+  subscribeServiceRequests,
+  updateServiceRequest,
+  type ServiceRequest,
+  type ServiceRequestFormData,
+  type ServiceRequestPriority,
+  type ServiceRequestStatus,
+} from '@/services/serviceRequestService'
 
-type RequestStatus = 'New' | 'Assigned' | 'In Progress' | 'Done'
-type RequestPriority = 'High' | 'Medium' | 'Low'
-
-type ServiceRequest = {
-  id: string
-  issue: string
-  customer: string
-  phone: string
-  area: string
-  roUnit: string
-  requestDate: string
-  visitTime: string
-  technician: string
-  priority: RequestPriority
-  status: RequestStatus
-  note: string
-}
-
-const requests: ServiceRequest[] = [
-  {
-    id: 'SR-5001',
-    issue: 'Water taste is bad',
-    customer: 'Priya Singh',
-    phone: '+91 91234 55678',
-    area: 'New Town',
-    roUnit: 'Kent Supreme Plus',
-    requestDate: '02 Jun 2026',
-    visitTime: 'Today, 11:30 AM',
-    technician: 'Sourav',
-    priority: 'High',
-    status: 'Assigned',
-    note: 'Customer says water has smell after filter change.',
-  },
-  {
-    id: 'SR-5002',
-    issue: 'No water flow',
-    customer: 'Sanjay Das',
-    phone: '+91 93300 44551',
-    area: 'Barasat',
-    roUnit: 'AO Smith Z8',
-    requestDate: '02 Jun 2026',
-    visitTime: 'Today, 2:00 PM',
-    technician: 'Anirban',
-    priority: 'High',
-    status: 'New',
-    note: 'Machine powers on but outlet has no water.',
-  },
-  {
-    id: 'SR-5003',
-    issue: 'Regular service due',
-    customer: 'Amit Sharma',
-    phone: '+91 98765 43210',
-    area: 'Salt Lake',
-    roUnit: 'Aquaguard RO Max',
-    requestDate: '01 Jun 2026',
-    visitTime: 'Tomorrow, 10:00 AM',
-    technician: 'Rahul',
-    priority: 'Medium',
-    status: 'In Progress',
-    note: 'Routine AMC visit with TDS check.',
-  },
-  {
-    id: 'SR-5004',
-    issue: 'Filter replacement',
-    customer: 'Ramesh Gupta',
-    phone: '+91 99887 77665',
-    area: 'Dum Dum',
-    roUnit: 'Pureit Copper+ Mineral',
-    requestDate: '31 May 2026',
-    visitTime: '04 Jun 2026, 4:00 PM',
-    technician: 'Bikash',
-    priority: 'Medium',
-    status: 'Assigned',
-    note: 'Membrane life is low. Carry membrane and sediment filter.',
-  },
-  {
-    id: 'SR-5005',
-    issue: 'Leakage fixed',
-    customer: 'Neha Verma',
-    phone: '+91 90909 11880',
-    area: 'Rajarhat',
-    roUnit: 'Livpure Smart Touch',
-    requestDate: '29 May 2026',
-    visitTime: 'Completed',
-    technician: 'Rahul',
-    priority: 'Low',
-    status: 'Done',
-    note: 'Pipe connector replaced and checked.',
-  },
-]
-
-const statusOptions: Array<RequestStatus | 'All'> = [
+const statusOptions: Array<ServiceRequestStatus | 'All'> = [
   'All',
   'New',
   'Assigned',
   'In Progress',
   'Done',
+  'Closed',
 ]
 
-const priorityOptions: Array<RequestPriority | 'All'> = ['All', 'High', 'Medium', 'Low']
+const priorityOptions: Array<ServiceRequestPriority | 'All'> = ['All', 'High', 'Medium', 'Low']
 
 export function ServiceRequests() {
+  const [requests, setRequests] = useState<ServiceRequest[]>([])
   const [search, setSearch] = useState('')
-  const [status, setStatus] = useState<RequestStatus | 'All'>('All')
-  const [priority, setPriority] = useState<RequestPriority | 'All'>('All')
+  const [status, setStatus] = useState<ServiceRequestStatus | 'All'>('All')
+  const [priority, setPriority] = useState<ServiceRequestPriority | 'All'>('All')
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [isModalOpen, setIsModalOpen] = useState(false)
+  const [editingRequest, setEditingRequest] = useState<ServiceRequest | null>(null)
+  const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    const unsubscribe = subscribeServiceRequests(
+      (nextRequests) => {
+        setRequests(nextRequests)
+        setLoading(false)
+      },
+      (subscribeError) => {
+        setError(subscribeError.message)
+        setLoading(false)
+      },
+    )
+
+    return unsubscribe
+  }, [])
 
   const filteredRequests = useMemo(() => {
     const query = search.trim().toLowerCase()
@@ -131,12 +74,13 @@ export function ServiceRequests() {
       const matchesSearch =
         query.length === 0 ||
         [
-          request.id,
-          request.issue,
-          request.customer,
-          request.phone,
+          request.requestId,
+          request.title,
+          request.customerName,
+          request.phonePrimary,
+          request.phoneAlternate,
           request.area,
-          request.roUnit,
+          request.productName,
           request.technician,
         ]
           .join(' ')
@@ -145,7 +89,65 @@ export function ServiceRequests() {
 
       return matchesStatus && matchesPriority && matchesSearch
     })
-  }, [priority, search, status])
+  }, [priority, requests, search, status])
+
+  const openNewRequest = () => {
+    setEditingRequest(null)
+    setIsModalOpen(true)
+  }
+
+  const openEditRequest = (request: ServiceRequest) => {
+    setEditingRequest(request)
+    setIsModalOpen(true)
+  }
+
+  const closeModal = () => {
+    setIsModalOpen(false)
+    setEditingRequest(null)
+  }
+
+  const handleSaveRequest = async (data: ServiceRequestFormData) => {
+    setSaving(true)
+    setError('')
+
+    try {
+      if (editingRequest) {
+        await updateServiceRequest(editingRequest.id, data)
+      } else {
+        await createServiceRequest(data)
+      }
+
+      closeModal()
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : 'Unable to save service request.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleAssignRequest = async (request: ServiceRequest) => {
+    setError('')
+
+    try {
+      await updateServiceRequest(request.id, { status: 'Assigned' })
+    } catch (assignError) {
+      setError(assignError instanceof Error ? assignError.message : 'Unable to assign request.')
+    }
+  }
+
+  const handleCloseRequest = async (request: ServiceRequest) => {
+    const confirmed = window.confirm('Close this service request? It will stay visible with Closed status.')
+
+    if (!confirmed) return
+
+    setError('')
+
+    try {
+      await closeServiceRequest(request.id)
+    } catch (closeError) {
+      setError(closeError instanceof Error ? closeError.message : 'Unable to close request.')
+    }
+  }
 
   return (
     <div className="space-y-5">
@@ -160,7 +162,7 @@ export function ServiceRequests() {
             <Download size={16} strokeWidth={1.75} />
             Export
           </Button>
-          <Button type="button" className="w-full sm:w-auto">
+          <Button type="button" className="w-full sm:w-auto" onClick={openNewRequest}>
             <Plus size={16} strokeWidth={1.75} />
             New Request
           </Button>
@@ -188,7 +190,7 @@ export function ServiceRequests() {
             <div className="grid grid-cols-2 gap-2 sm:flex sm:gap-3 lg:contents">
               <select
                 value={status}
-                onChange={(event) => setStatus(event.target.value as RequestStatus | 'All')}
+                onChange={(event) => setStatus(event.target.value as ServiceRequestStatus | 'All')}
                 className="h-10 min-w-0 rounded-md border bg-card px-3 text-sm text-foreground outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/15 lg:hidden"
               >
                 {statusOptions.map((option) => (
@@ -199,7 +201,7 @@ export function ServiceRequests() {
               </select>
               <select
                 value={priority}
-                onChange={(event) => setPriority(event.target.value as RequestPriority | 'All')}
+                onChange={(event) => setPriority(event.target.value as ServiceRequestPriority | 'All')}
                 className="h-10 min-w-0 rounded-md border bg-card px-3 text-sm text-foreground outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/15"
               >
                 {priorityOptions.map((option) => (
@@ -218,42 +220,76 @@ export function ServiceRequests() {
               <input
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
-                placeholder="Search request, customer, area"
+                placeholder="Search request, customer, phone, area"
                 className="h-10 w-full rounded-md border bg-card pl-10 pr-3 text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground focus:border-primary focus:ring-2 focus:ring-primary/15"
               />
             </label>
           </div>
         </div>
 
-        <p className="text-sm text-muted-foreground">
-          Showing {filteredRequests.length} of {requests.length} requests
-        </p>
+        <div className="space-y-2">
+          <p className="text-sm text-muted-foreground">
+            Showing {filteredRequests.length} of {requests.length} requests
+          </p>
+          {error ? (
+            <p className="rounded-md border border-[#ffd0d7] bg-[#fff6f7] px-3 py-2 text-sm font-medium text-primary">
+              {error}
+            </p>
+          ) : null}
+        </div>
 
-        {filteredRequests.length > 0 ? (
+        {loading ? (
+          <div className="grid min-h-[220px] place-items-center rounded-md border bg-muted/35 px-4 text-center">
+            <p className="font-semibold text-foreground">Loading service requests...</p>
+          </div>
+        ) : filteredRequests.length > 0 ? (
           <>
-            <RequestsTable requests={filteredRequests} />
-            <RequestsCards requests={filteredRequests} />
+            <RequestsTable
+              requests={filteredRequests}
+              onAssign={handleAssignRequest}
+              onClose={handleCloseRequest}
+              onEdit={openEditRequest}
+            />
+            <RequestsCards
+              requests={filteredRequests}
+              onAssign={handleAssignRequest}
+              onClose={handleCloseRequest}
+              onEdit={openEditRequest}
+            />
           </>
         ) : (
           <div className="grid min-h-[220px] place-items-center rounded-md border bg-muted/35 px-4 text-center">
             <div>
               <p className="font-semibold text-foreground">No service requests found</p>
               <p className="mt-2 text-sm text-muted-foreground">
-                Try another customer name, area, issue, status, or priority.
+                Try another customer name, phone, area, request ID, status, or priority.
               </p>
             </div>
           </div>
         )}
       </section>
+
+      {isModalOpen ? (
+        <ServiceRequestModal
+          key={editingRequest?.id ?? 'new-request'}
+          request={editingRequest}
+          isSubmitting={saving}
+          onClose={closeModal}
+          onSubmit={handleSaveRequest}
+        />
+      ) : null}
     </div>
   )
 }
 
 type RequestsTableProps = {
   requests: ServiceRequest[]
+  onAssign: (request: ServiceRequest) => void
+  onClose: (request: ServiceRequest) => void
+  onEdit: (request: ServiceRequest) => void
 }
 
-function RequestsTable({ requests: tableRequests }: RequestsTableProps) {
+function RequestsTable({ requests: tableRequests, onAssign, onClose, onEdit }: RequestsTableProps) {
   return (
     <div className="hidden overflow-hidden rounded-md border bg-card admin-card-shadow lg:block">
       <div className="overflow-x-auto">
@@ -273,21 +309,34 @@ function RequestsTable({ requests: tableRequests }: RequestsTableProps) {
             </tr>
           </thead>
           <tbody>
-            {tableRequests.map((request) => (
-              <tr key={request.id} className="transition-colors hover:bg-muted/45">
+            {tableRequests.map((request) => {
+              const isClosed = request.status === 'Closed'
+
+              return (
+              <tr
+                key={request.id}
+                className={cn(
+                  'transition-colors hover:bg-muted/45',
+                  isClosed && 'bg-muted/45 opacity-60 grayscale',
+                )}
+              >
                 <td className="border-b px-4 py-4 align-top">
                   <div className="flex gap-3">
                     <span
                       className={cn(
                         'grid h-10 w-10 shrink-0 place-items-center rounded-md',
+                        request.status === 'Closed' && 'bg-muted text-muted-foreground',
                         request.status === 'Done' && 'bg-[#ecfbf6] text-secondary',
                         request.status !== 'Done' &&
+                          request.status !== 'Closed' &&
                           request.priority === 'High' &&
                           'bg-[#fff1f3] text-primary',
                         request.status !== 'Done' &&
+                          request.status !== 'Closed' &&
                           request.priority === 'Medium' &&
                           'bg-[#fff6e7] text-[#ff9f43]',
                         request.status !== 'Done' &&
+                          request.status !== 'Closed' &&
                           request.priority === 'Low' &&
                           'bg-muted text-muted-foreground',
                       )}
@@ -295,18 +344,24 @@ function RequestsTable({ requests: tableRequests }: RequestsTableProps) {
                       <Wrench size={20} strokeWidth={1.75} />
                     </span>
                     <div>
-                      <p className="font-semibold text-foreground">{request.issue}</p>
-                      <p className="mt-1 text-xs text-muted-foreground">{request.id}</p>
-                      <p className="mt-1 text-xs text-muted-foreground">{request.roUnit}</p>
+                      <p className="font-semibold text-foreground">{request.title}</p>
+                      <p className="mt-1 text-xs text-muted-foreground">{request.requestId}</p>
+                      <p className="mt-1 text-xs text-muted-foreground">{request.productName}</p>
                     </div>
                   </div>
                 </td>
                 <td className="border-b px-4 py-4 align-top">
-                  <p className="font-semibold text-foreground">{request.customer}</p>
+                  <p className="font-semibold text-foreground">{request.customerName}</p>
                   <p className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
                     <Phone size={13} strokeWidth={1.75} />
-                    {request.phone}
+                    {request.phonePrimary || 'No primary phone'}
                   </p>
+                  {request.phoneAlternate ? (
+                    <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+                      <Phone size={13} strokeWidth={1.75} />
+                      Alt: {request.phoneAlternate}
+                    </p>
+                  ) : null}
                   <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
                     <MapPin size={13} strokeWidth={1.75} />
                     {request.area}
@@ -317,12 +372,12 @@ function RequestsTable({ requests: tableRequests }: RequestsTableProps) {
                     <Clock size={15} strokeWidth={1.75} className="text-primary" />
                     {request.visitTime}
                   </p>
-                  <p className="mt-2 text-xs text-muted-foreground">Requested: {request.requestDate}</p>
+                  <p className="mt-2 text-xs text-muted-foreground">Requested: {request.requestedDate}</p>
                 </td>
                 <td className="border-b px-4 py-4 align-top">
                   <p className="flex items-center gap-2 font-medium text-foreground">
                     <UserCog size={15} strokeWidth={1.75} className="text-muted-foreground" />
-                    {request.technician}
+                    {request.technician || 'Unassigned'}
                   </p>
                 </td>
                 <td className="border-b px-4 py-4 align-top">
@@ -335,27 +390,32 @@ function RequestsTable({ requests: tableRequests }: RequestsTableProps) {
                   <p className="leading-5 text-muted-foreground">{request.note}</p>
                 </td>
                 <td className="border-b px-4 py-4 align-top">
-                  <div className="flex flex-col gap-2">
-                    <Button type="button" size="sm" variant="outline" className="justify-start">
-                      <Phone size={15} strokeWidth={1.75} />
-                      Call
-                    </Button>
-                    <Button type="button" size="sm" variant="secondary" className="justify-start">
-                      <UserCog size={15} strokeWidth={1.75} />
-                      Assign
-                    </Button>
-                    <Button type="button" size="sm" className="justify-start">
-                      {request.status === 'Done' ? (
-                        <CheckCircle2 size={15} strokeWidth={1.75} />
-                      ) : (
-                        <ShieldAlert size={15} strokeWidth={1.75} />
-                      )}
-                      {request.status === 'Done' ? 'Closed' : 'Close'}
-                    </Button>
-                  </div>
+                  <ActionMenu
+                    ariaLabel={`Actions for ${request.requestId}`}
+                    actions={[
+                      { label: 'Call', icon: Phone, onClick: () => undefined },
+                      { label: 'Edit', icon: Edit3, onClick: () => onEdit(request) },
+                      {
+                        label: 'Assign',
+                        icon: UserCog,
+                        variant: 'success',
+                        disabled: isClosed,
+                        onClick: () => onAssign(request),
+                      },
+                      {
+                        label: 'Close',
+                        icon: ShieldAlert,
+                        variant: 'danger',
+                        disabled: isClosed,
+                        dividerBefore: true,
+                        onClick: () => onClose(request),
+                      },
+                    ]}
+                  />
                 </td>
               </tr>
-            ))}
+              )
+            })}
           </tbody>
         </table>
       </div>
@@ -363,7 +423,7 @@ function RequestsTable({ requests: tableRequests }: RequestsTableProps) {
   )
 }
 
-function RequestsCards({ requests: cardRequests }: RequestsTableProps) {
+function RequestsCards({ requests: cardRequests, onAssign, onClose, onEdit }: RequestsTableProps) {
   const [expandedRequestId, setExpandedRequestId] = useState<string | null>(null)
 
   return (
@@ -380,14 +440,15 @@ function RequestsCards({ requests: cardRequests }: RequestsTableProps) {
               request.status === 'Assigned' && 'border-[#cfeaff] bg-[#f4faff]',
               request.status === 'In Progress' && 'border-[#ffe2b8] bg-[#fffbf2]',
               request.status === 'Done' && 'border-[#c8f3e4] bg-[#f3fdf9]',
+              request.status === 'Closed' && 'border-border bg-muted/45 opacity-60 grayscale',
             )}
           >
             <div className="flex items-start justify-between gap-3 border-b border-white/70 pb-3">
               <div className="min-w-0">
-                <p className="truncate text-base font-semibold text-foreground">{request.issue}</p>
+                <p className="truncate text-base font-semibold text-foreground">{request.title}</p>
                 <div className="mt-1 flex flex-wrap items-center gap-2">
                   <span className="rounded bg-card/70 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                    {request.id}
+                    {request.requestId}
                   </span>
                   <StatusBadge status={request.status} />
                 </div>
@@ -399,6 +460,7 @@ function RequestsCards({ requests: cardRequests }: RequestsTableProps) {
                   request.status === 'Assigned' && 'bg-[#edf7ff] text-[#1e9ff2]',
                   request.status === 'In Progress' && 'bg-[#fff6e7] text-[#ff9f43]',
                   request.status === 'Done' && 'bg-[#ecfbf6] text-secondary',
+                  request.status === 'Closed' && 'bg-muted text-muted-foreground',
                 )}
               >
                 <Wrench size={18} strokeWidth={1.75} />
@@ -406,7 +468,7 @@ function RequestsCards({ requests: cardRequests }: RequestsTableProps) {
             </div>
 
             <div className="mt-3 grid grid-cols-2 gap-2">
-              <RequestQuickFact icon={UserCog} label="Customer" value={request.customer} />
+              <RequestQuickFact icon={UserCog} label="Customer" value={request.customerName} />
               <RequestQuickFact icon={MapPin} label="Area" value={request.area} />
             </div>
 
@@ -433,13 +495,16 @@ function RequestsCards({ requests: cardRequests }: RequestsTableProps) {
             {isExpanded ? (
               <>
                 <div className="mt-3 grid gap-2 text-sm">
-                  <MobileInfoLine icon={Phone} label="Phone" text={request.phone} />
-                  <MobileInfoLine icon={Wrench} label="RO Unit" text={request.roUnit} strong />
+                  <MobileInfoLine icon={Phone} label="Primary Phone" text={request.phonePrimary || 'No primary phone'} />
+                  {request.phoneAlternate ? (
+                    <MobileInfoLine icon={Phone} label="Alternate Phone" text={request.phoneAlternate} />
+                  ) : null}
+                  <MobileInfoLine icon={Wrench} label="Product" text={request.productName} strong />
                 </div>
 
                 <div className="mt-3 grid gap-2 rounded-md border bg-card/75 p-3 text-sm">
                   <MobileInfoLine icon={Clock} label="Visit Time" text={request.visitTime} strong />
-                  <MobileInfoLine icon={UserCog} label="Technician" text={request.technician} />
+                  <MobileInfoLine icon={UserCog} label="Technician" text={request.technician || 'Unassigned'} />
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
                       Priority
@@ -452,23 +517,29 @@ function RequestsCards({ requests: cardRequests }: RequestsTableProps) {
                   {request.note}
                 </p>
 
-                <div className="mt-4 grid grid-cols-3 gap-2">
-                  <Button type="button" size="sm" variant="outline" className="w-full">
-                    <Phone size={15} strokeWidth={1.75} />
-                    Call
-                  </Button>
-                  <Button type="button" size="sm" variant="secondary" className="w-full">
-                    <UserCog size={15} strokeWidth={1.75} />
-                    Assign
-                  </Button>
-                  <Button type="button" size="sm" className="w-full">
-                    {request.status === 'Done' ? (
-                      <CheckCircle2 size={15} strokeWidth={1.75} />
-                    ) : (
-                      <ShieldAlert size={15} strokeWidth={1.75} />
-                    )}
-                    {request.status === 'Done' ? 'Done' : 'Close'}
-                  </Button>
+                <div className="mt-4 flex justify-end">
+                  <ActionMenu
+                    ariaLabel={`Actions for ${request.requestId}`}
+                    actions={[
+                      { label: 'Call', icon: Phone, onClick: () => undefined },
+                      { label: 'Edit', icon: Edit3, onClick: () => onEdit(request) },
+                      {
+                        label: 'Assign',
+                        icon: UserCog,
+                        variant: 'success',
+                        disabled: request.status === 'Closed',
+                        onClick: () => onAssign(request),
+                      },
+                      {
+                        label: 'Close',
+                        icon: ShieldAlert,
+                        variant: 'danger',
+                        disabled: request.status === 'Closed',
+                        dividerBefore: true,
+                        onClick: () => onClose(request),
+                      },
+                    ]}
+                  />
                 </div>
               </>
             ) : null}
@@ -526,7 +597,7 @@ function MobileInfoLine({
 }
 
 type StatusBadgeProps = {
-  status: RequestStatus
+  status: ServiceRequestStatus
 }
 
 function StatusBadge({ status }: StatusBadgeProps) {
@@ -538,6 +609,7 @@ function StatusBadge({ status }: StatusBadgeProps) {
         status === 'Assigned' && 'bg-[#edf7ff] text-[#1e9ff2]',
         status === 'In Progress' && 'bg-[#fff6e7] text-[#ff9f43]',
         status === 'Done' && 'bg-[#ecfbf6] text-secondary',
+        status === 'Closed' && 'bg-muted text-muted-foreground',
       )}
     >
       {status}
@@ -546,7 +618,7 @@ function StatusBadge({ status }: StatusBadgeProps) {
 }
 
 type PriorityBadgeProps = {
-  priority: RequestPriority
+  priority: ServiceRequestPriority
 }
 
 function PriorityBadge({ priority }: PriorityBadgeProps) {

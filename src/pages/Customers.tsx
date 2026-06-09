@@ -10,7 +10,6 @@ import {
   IndianRupee,
   MapPin,
   MessageCircle,
-  MoreVertical,
   Phone,
   Plus,
   Search,
@@ -23,6 +22,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 
+import { ActionMenu } from '@/components/ui/ActionMenu'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Popup } from '@/components/ui/popup'
@@ -186,10 +186,16 @@ export function Customers() {
     () => ['All', ...Array.from(new Set(customers.map((customer) => customer.area).filter(Boolean))).sort()],
     [customers],
   )
-  const technicianOptions = useMemo(
-    () => ['All', ...Array.from(new Set(customers.map((customer) => customer.technician).filter(Boolean))).sort()],
-    [customers],
-  )
+  const technicianOptions = useMemo(() => {
+    console.log('Raw technician data', technicians)
+
+    const generatedOptions = buildTechnicianOptions(technicians, customers)
+
+    console.log('Generated technician dropdown options', generatedOptions)
+    console.log('Final rendered technician options', ['All', ...generatedOptions])
+
+    return ['All', ...generatedOptions]
+  }, [customers, technicians])
 
   const filteredCustomers = useMemo(() => {
     const query = search.trim().toLowerCase()
@@ -202,7 +208,9 @@ export function Customers() {
           .join(' ')
           .toLowerCase()
           .includes(query)
-      const matchesTechnician = technicianFilter === 'All' || customer.technician === technicianFilter
+      const matchesTechnician =
+        technicianFilter === 'All' ||
+        getTechnicianOptionKey(customer.technician, technicians) === getTechnicianOptionKey(technicianFilter, technicians)
       const matchesArea = areaFilter === 'All' || customer.area === areaFilter
       const matchesDates =
         isWithinDateRange(customer.nextService, dateRanges.nextService.from, dateRanges.nextService.to, 'Next Service') &&
@@ -215,7 +223,7 @@ export function Customers() {
     })
 
     return sortCustomersByServiceDue(filtered, sortKey)
-  }, [activeFilter, areaFilter, customers, dateRanges, search, sortKey, technicianFilter])
+  }, [activeFilter, areaFilter, customers, dateRanges, search, sortKey, technicianFilter, technicians])
 
   const totalDue = customers.reduce((sum, customer) => sum + customer.dueAmount, 0)
   const serviceDue = customers.filter((customer) => customer.status === 'Service Due').length
@@ -561,6 +569,62 @@ function normalizeCustomerStatus(customer: Customer): Customer {
   }
 }
 
+function buildTechnicianOptions(technicians: Technician[], customers: Customer[]) {
+  const optionMap = new Map<string, string>()
+
+  technicians.forEach((technician) => {
+    if (!technician.name) {
+      return
+    }
+
+    optionMap.set(technician.id, getTechnicianLabel(technician))
+  })
+
+  customers.forEach((customer) => {
+    const technicianValue = customer.technician.trim()
+
+    if (!technicianValue) {
+      return
+    }
+
+    const technicianKey = getTechnicianOptionKey(technicianValue, technicians)
+
+    if (!optionMap.has(technicianKey)) {
+      optionMap.set(technicianKey, technicianValue)
+    }
+  })
+
+  return Array.from(optionMap.values()).sort((first, second) => first.localeCompare(second))
+}
+
+function getTechnicianLabel(technician: Technician) {
+  return technician.name
+}
+
+function getTechnicianOptionKey(value: string, technicians: Technician[]) {
+  const trimmedValue = value.trim()
+  const codeMatch = /\((TECH-\d+)\)|\b(TECH-\d+)\b/i.exec(trimmedValue)
+  const code = (codeMatch?.[1] ?? codeMatch?.[2])?.toUpperCase()
+
+  if (code) {
+    return code
+  }
+
+  const normalizedName = normalizeTechnicianName(trimmedValue)
+  const matchingTechnician = technicians.find(
+    (technician) => normalizeTechnicianName(technician.name) === normalizedName,
+  )
+
+  return matchingTechnician?.id ?? normalizedName
+}
+
+function normalizeTechnicianName(value: string) {
+  return value
+    .replace(/\(TECH-\d+\)/gi, '')
+    .trim()
+    .toLowerCase()
+}
+
 function getCustomerExportRow(customer: Customer) {
   return [
     customer.id,
@@ -708,74 +772,24 @@ function CustomersTable({
               </td>
               <td className="border-b px-4 py-4">
                 <ActionMenu
-                  customer={customer}
-                  onEditCustomer={onEditCustomer}
-                  onDeleteCustomer={onDeleteCustomer}
-                  onMarkAsServiced={onMarkAsServiced}
+                  ariaLabel={`Actions for ${customer.name}`}
+                  actions={[
+                    { label: 'Edit', icon: UserCheck, onClick: () => onEditCustomer(customer) },
+                    { label: 'Mark as Serviced', icon: CheckCircle2, variant: 'success', onClick: () => onMarkAsServiced(customer) },
+                    {
+                      label: 'Delete',
+                      icon: Trash2,
+                      variant: 'danger',
+                      dividerBefore: true,
+                      onClick: () => onDeleteCustomer(customer),
+                    },
+                  ]}
                 />
               </td>
             </tr>
           ))}
         </tbody>
       </table>
-    </div>
-  )
-}
-
-function ActionMenu({
-  customer,
-  onEditCustomer,
-  onDeleteCustomer,
-  onMarkAsServiced,
-}: {
-  customer: Customer
-  onEditCustomer: (customer: Customer) => void
-  onDeleteCustomer: (customer: Customer) => void
-  onMarkAsServiced: (customer: Customer) => void
-}) {
-  const [isOpen, setIsOpen] = useState(false)
-
-  const handleMenuAction = (action: () => void) => {
-    action()
-    setIsOpen(false)
-  }
-
-  return (
-    <div className="relative">
-      <Button
-        type="button"
-        size="icon"
-        variant={isOpen ? 'outline' : 'ghost'}
-        className={cn('h-8 w-8', isOpen && 'bg-muted text-primary')}
-        aria-label={`Actions for ${customer.name}`}
-        aria-expanded={isOpen}
-        onClick={(event) => {
-          event.stopPropagation()
-          setIsOpen((current) => !current)
-        }}
-      >
-        <MoreVertical size={17} strokeWidth={1.75} />
-      </Button>
-      {isOpen ? (
-        <div className="absolute right-0 z-20 mt-1.5 w-44 overflow-hidden rounded-md border bg-card shadow-lg">
-          <div className="p-0.5">
-          <MenuButton label="Edit" icon={UserCheck} onClick={(event) => {
-            event.stopPropagation()
-            handleMenuAction(() => onEditCustomer(customer))
-          }} />
-          <MenuButton label="Mark as Serviced" icon={CheckCircle2} onClick={(event) => {
-            event.stopPropagation()
-            handleMenuAction(() => onMarkAsServiced(customer))
-          }} />
-          </div>
-          <div className="border-t p-0.5">
-          <MenuButton label="Delete" icon={Trash2} danger onClick={(event) => {
-            event.stopPropagation()
-            handleMenuAction(() => onDeleteCustomer(customer))
-          }} />
-          </div>
-        </div>
-      ) : null}
     </div>
   )
 }
@@ -804,10 +818,18 @@ function CustomersCards({
               </div>
             </div>
             <ActionMenu
-              customer={customer}
-              onEditCustomer={onEditCustomer}
-              onDeleteCustomer={onDeleteCustomer}
-              onMarkAsServiced={onMarkAsServiced}
+              ariaLabel={`Actions for ${customer.name}`}
+              actions={[
+                { label: 'Edit', icon: UserCheck, onClick: () => onEditCustomer(customer) },
+                { label: 'Mark as Serviced', icon: CheckCircle2, variant: 'success', onClick: () => onMarkAsServiced(customer) },
+                {
+                  label: 'Delete',
+                  icon: Trash2,
+                  variant: 'danger',
+                  dividerBefore: true,
+                  onClick: () => onDeleteCustomer(customer),
+                },
+              ]}
             />
           </div>
           <div className="mt-3 grid grid-cols-2 gap-2">
@@ -872,9 +894,13 @@ function CustomerForm({
 }) {
   const [formData, setFormData] = useState<CustomerData>(() => getCustomerFormData(customer))
   const calculatedStatus = calculateCustomerStatus(formData)
-  const technicianOptionsForForm = Array.from(
-    new Set(technicians.map((technician) => technician.name).filter(Boolean)),
-  )
+  const technicianOptionsForForm = useMemo(() => {
+    const generatedOptions = buildTechnicianOptions(technicians, [])
+
+    console.log('Generated customer form technician options', generatedOptions)
+
+    return generatedOptions
+  }, [technicians])
 
   const updateField = (field: keyof CustomerData, value: string) => {
     setFormData((currentData) => {
