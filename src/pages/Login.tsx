@@ -6,7 +6,7 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { useAuth } from '@/context/authContextCore'
-import { loginWithEmail } from '@/services/authService'
+import { AdminAuthorizationError, loginWithEmail } from '@/services/authService'
 
 function isValidEmail(email: string) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
@@ -49,7 +49,13 @@ export function Login() {
       await loginWithEmail(email, password)
       navigate(from, { replace: true })
     } catch (error) {
-      toast.error('Invalid email or password')
+      if (error instanceof AdminAuthorizationError) {
+        toast.error('Access denied: this account is not an active full-access administrator.')
+      } else if (typeof error === 'object' && error !== null && 'kind' in error) {
+        toast.error('Could not verify administrator access. Please try again.')
+      } else {
+        toast.error('Invalid email or password')
+      }
       console.error(error)
     } finally {
       setIsSubmitting(false)

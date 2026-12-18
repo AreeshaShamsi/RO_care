@@ -7,7 +7,6 @@ import {
   ShieldCheck,
   User,
 } from 'lucide-react'
-import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
@@ -16,7 +15,6 @@ import { sendPasswordReset } from '@/services/authService'
 import type { AdminProfile } from '@/types/admin'
 
 export function Profile() {
-  const navigate = useNavigate()
   const { adminProfile, currentUser, profileLoading } = useAuth()
 
   const handlePasswordReset = async () => {
@@ -56,12 +54,8 @@ export function Profile() {
           <div>
             <p className="font-semibold text-foreground">Profile not configured yet</p>
             <p className="mt-2 text-sm text-muted-foreground">
-              Create an admin profile for the logged-in Firebase Auth user.
+              Administrator profiles are provisioned through a trusted Firebase process.
             </p>
-            <Button type="button" className="mt-4" onClick={() => navigate('/profile/create')}>
-              <User size={16} strokeWidth={1.75} />
-              Create Admin Profile
-            </Button>
           </div>
         </div>
       </div>
@@ -78,10 +72,6 @@ export function Profile() {
             Profile
           </h1>
         </div>
-        <Button type="button" onClick={() => navigate('/profile/create')}>
-          <User size={16} strokeWidth={1.75} />
-          Edit Profile
-        </Button>
       </section>
 
       <section className="grid gap-4 lg:grid-cols-[340px_minmax(0,1fr)]">

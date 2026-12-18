@@ -5,7 +5,7 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { useAuth } from '@/context/authContextCore'
-import { createAdminProfile, updateAdminProfile } from '@/services/adminService'
+import { updateAdminProfile } from '@/services/adminService'
 import type { AdminAccess, AdminProfileData, AdminRole, AdminStatus } from '@/types/admin'
 
 type AdminProfileFormData = Omit<AdminProfileData, 'role' | 'access' | 'status'> & {
@@ -56,7 +56,7 @@ export function CreateAdminProfile() {
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
 
-    if (!currentUser) {
+    if (!currentUser || !adminProfile) {
       toast.error('Login is required')
       return
     }
@@ -82,14 +82,10 @@ export function CreateAdminProfile() {
         status: formData.status,
       }
 
-      if (adminProfile) {
-        await updateAdminProfile(currentUser.uid, profileData)
-      } else {
-        await createAdminProfile(currentUser.uid, profileData)
-      }
+      await updateAdminProfile(currentUser.uid, profileData)
 
       await refreshAdminProfile()
-      toast.success(adminProfile ? 'Admin profile updated successfully' : 'Admin profile created successfully')
+      toast.success('Admin profile updated successfully')
       navigate('/profile')
     } catch (error) {
       toast.error('Could not create admin profile')
@@ -103,7 +99,7 @@ export function CreateAdminProfile() {
     <div className="space-y-5">
       <section>
         <h1 className="text-2xl font-semibold tracking-normal text-foreground sm:text-[28px]">
-          {adminProfile ? 'Edit Admin Profile' : 'Create Admin Profile'}
+          Edit Admin Profile
         </h1>
       </section>
 
@@ -123,18 +119,21 @@ export function CreateAdminProfile() {
                 value={formData.role}
                 options={['', 'admin', 'manager', 'staff']}
                 onChange={(value) => updateField('role', value as AdminRole)}
+                disabled
               />
               <AdminSelectField
                 label="Access"
                 value={formData.access}
                 options={['', 'full', 'limited']}
                 onChange={(value) => updateField('access', value as AdminAccess)}
+                disabled
               />
               <AdminSelectField
                 label="Status"
                 value={formData.status}
                 options={['', 'active', 'inactive']}
                 onChange={(value) => updateField('status', value as AdminStatus)}
+                disabled
               />
               <AdminTextField label="Password Last Changed" value={formData.passwordLastChanged} onChange={(value) => updateField('passwordLastChanged', value)} />
             </div>
@@ -196,17 +195,20 @@ function AdminSelectField({
   value,
   options,
   onChange,
+  disabled = false,
 }: {
   label: string
   value: string
   options: string[]
   onChange: (value: string) => void
+  disabled?: boolean
 }) {
   return (
     <label className="block">
       <span className="text-sm font-medium text-muted-foreground">{label}</span>
       <select
         value={value}
+        disabled={disabled}
         onChange={(event) => onChange(event.target.value)}
         className="mt-2 h-10 w-full rounded-md border bg-card px-3 text-sm text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/15"
       >

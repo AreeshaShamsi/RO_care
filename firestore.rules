@@ -1,0 +1,53 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function authorizedAdmin() {
+      return signedIn()
+        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'admin'
+        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.access == 'full'
+        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.status == 'active';
+    }
+
+    // Users may read their own profile so the client can determine its state.
+    // Admin documents are provisioned and privileged fields are managed outside the client.
+    match /admins/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+
+    match /customers/{customerId} {
+      allow read, write: if authorizedAdmin();
+
+      match /serviceTimeline/{timelineId} {
+        allow read, write: if authorizedAdmin();
+      }
+    }
+
+    match /technicians/{technicianId} {
+      allow read, write: if authorizedAdmin();
+    }
+
+    match /serviceRequests/{requestId} {
+      allow read, write: if authorizedAdmin();
+    }
+
+    match /serviceAssignments/{assignmentId} {
+      allow read, write: if authorizedAdmin();
+    }
+
+    match /products/{productId} {
+      allow read: if authorizedAdmin();
+      allow write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

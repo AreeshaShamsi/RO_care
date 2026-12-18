@@ -6,7 +6,6 @@ import { sidebarLinks } from '@/config/sidebar-links'
 import { DashboardLayout } from '@/layouts/DashboardLayout'
 import { AmcWarranty } from '@/pages/AmcWarranty'
 import { ComingSoon } from '@/pages/ComingSoon'
-import { CreateAdminProfile } from '@/pages/CreateAdminProfile'
 import { Customers } from '@/pages/Customers'
 import { CustomerServiceTimeline } from '@/pages/CustomerServiceTimeline'
 import { Dashboard } from '@/pages/Dashboard'
@@ -20,6 +19,7 @@ import { RoUnits } from '@/pages/RoUnits'
 import { ServiceRequests } from '@/pages/ServiceRequests'
 import { Settings } from '@/pages/Settings'
 import { Technicians } from '@/pages/Technicians'
+import { Unauthorized } from '@/pages/Unauthorized'
 
 export function AppRoutes() {
   const builtRoutes = new Set([
@@ -43,6 +43,7 @@ export function AppRoutes() {
       <Routes>
         <Route path="/login" element={<Login />} />
         <Route path="/forgot-password" element={<ForgotPassword />} />
+        <Route path="/unauthorized" element={<Unauthorized />} />
         <Route element={<ProtectedRoute />}>
           <Route element={<DashboardLayout />}>
             <Route index element={<Navigate replace to="/dashboard" />} />
@@ -56,7 +57,6 @@ export function AppRoutes() {
             <Route path="/inventory" element={<Inventory />} />
             <Route path="/payments" element={<Payments />} />
             <Route path="/profile" element={<Profile />} />
-            <Route path="/profile/create" element={<CreateAdminProfile />} />
             <Route path="/reports" element={<Reports />} />
             <Route path="/settings" element={<Settings />} />
             {placeholderLinks.map((link) => (
